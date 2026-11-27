@@ -10,7 +10,12 @@ expected=$4
 case "$release:$format" in 24.10.8:ipk|25.12.5:apk) ;; *) exit 2 ;; esac
 
 work=$(mktemp -d)
-trap 'sudo rm -rf -- "$work"' EXIT
+mirror_pid=
+cleanup() {
+	if [[ -n $mirror_pid ]]; then kill "$mirror_pid" 2>/dev/null || true; fi
+	sudo rm -rf -- "$work"
+}
+trap cleanup EXIT
 root=$work/root
 mkdir "$root"
 upstream="https://downloads.openwrt.org/releases/$release/targets/x86/64"
@@ -30,8 +35,54 @@ download "$previous/$base_package" "$work/$base_package"
 sudo tar -xzf "$work/$image" -C "$root"
 sudo install -m 644 "$work/$base_package" "$root/tmp/gozarbin-old.$format"
 sudo install -m 644 "$candidate" "$root/tmp/gozarbin-new.$format"
-sudo rm -f "$root/etc/resolv.conf"
-sudo install -m 644 /etc/resolv.conf "$root/etc/resolv.conf"
+# The minimal rootfs provides the package managers and their signing keys.
+# Fetch their HTTPS requests using the runner's TLS stack and trust store.
+python3 - "$work/mirror.port" <<'PYTHON' &
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import shutil
+import sys
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import urlopen
+
+class Mirror(BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = urlsplit(self.path)
+        if path.scheme or path.netloc or not path.path.startswith('/releases/'):
+            self.send_error(404)
+            return
+        try:
+            upstream = urlopen('https://downloads.openwrt.org' + self.path, timeout=60)
+        except HTTPError as exc:
+            self.send_error(exc.code)
+            return
+        except (URLError, TimeoutError):
+            self.send_error(502)
+            return
+        with upstream:
+            self.send_response(200)
+            if upstream.headers.get('Content-Length'):
+                self.send_header('Content-Length', upstream.headers['Content-Length'])
+            self.end_headers()
+            shutil.copyfileobj(upstream, self.wfile)
+
+with ThreadingHTTPServer(('127.0.0.1', 0), Mirror) as server:
+    Path(sys.argv[1]).write_text(f'{server.server_port}\n')
+    server.serve_forever()
+PYTHON
+mirror_pid=$!
+for _ in {1..50}; do
+	[[ -s "$work/mirror.port" ]] && break
+	kill -0 "$mirror_pid"
+	sleep 0.1
+done
+port=$(cat "$work/mirror.port")
+case "$format" in
+	ipk) feeds=("$root/etc/opkg/distfeeds.conf") ;;
+	apk) feeds=("$root/etc/apk/repositories.d/"*.list) ;;
+esac
+sudo sed -i "s|https://downloads.openwrt.org/|http://127.0.0.1:$port/|g" "${feeds[@]}"
 sudo setpriv --bounding-set=-net_admin,-sys_admin,-sys_module chroot "$root" /bin/sh -es -- "$format" "$expected" <<'OPENWRT'
 format=$1
 expected=$2

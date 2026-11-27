@@ -9,6 +9,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to rebuild from the same package sources
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -667,7 +672,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.openwrt-smoke.result == 'success' && startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.openwrt-smoke.result == 'success' && (startsWith(github.ref, 'refs/tags/') || inputs.release_tag != '') }}
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -679,6 +686,16 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Verify the existing release tag before publishing
+        if: inputs.release_tag != ''
+        run: |
+          version=$(sed -n 's/^PKG_VERSION:=//p' openwrt/Makefile)
+          revision=$(sed -n 's/^PKG_RELEASE:=//p' openwrt/Makefile)
+          test "$RELEASE_TAG" = "v${version}r${revision}"
+          git fetch --depth=1 origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          git diff --exit-code "$RELEASE_TAG" HEAD -- . \
+            ':(exclude).github/workflows/release.yml' ':(exclude)scripts/smoke-openwrt-package.sh'
 
       - name: Prepare packages for in-app differential updates
         run: python3 scripts/update-assets.py dist
@@ -705,12 +722,13 @@ jobs:
           printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
           public_key=openwrt/files/usr/share/gozarbin/release-public.pem
           openssl pkey -in "$key" -pubout | cmp - "$public_key"
-          { printf '%s\n' "$GITHUB_REF_NAME"; cat dist/SHA256SUMS.txt; } |
+          { printf '%s\n' "$RELEASE_TAG"; cat dist/SHA256SUMS.txt; } |
             openssl dgst -sha256 -sign "$key" -out dist/SHA256SUMS.txt.sig
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           draft: false
           prerelease: false
           make_latest: true
@@ -799,6 +817,7 @@ jobs:
   # ------------------------------------------------------------------
   docker:
     name: Build and push Docker image
+    if: inputs.release_tag == ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
