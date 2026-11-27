@@ -4,6 +4,7 @@
 config gozarbin 'main'
 	option enabled '0'
 	option mode 'tproxy'
+	option tunnel_outage 'direct'
 	option socks_address '127.0.0.1'
 	option socks_port '1819'
 	option http_port '0'

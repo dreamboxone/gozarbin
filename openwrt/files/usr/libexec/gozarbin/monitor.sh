@@ -10,70 +10,89 @@
 # procd runs it, so it lives and dies with the service and nothing is written to
 # anybody else's crontab.
 
-# Transparent mode points every LAN packet at the TProxy port, and that is only
-# safe while two things are true: sing-box is listening on that port, and the
-# core is listening on the SOCKS port sing-box hands every connection to. This
-# keeps the redirect matched to those two facts — in when they hold, out when
-# either stops holding. Nothing else installs it, so a tunnel that takes three
-# minutes to find a gateway costs three minutes of direct traffic rather than
-# three minutes of a LAN that refuses every connection.
-#
-# DNS follows the same rule for the same reason, with one more condition of its
-# own: sing-box's DNS listener has to be there. dnsmasq pointed at a port with
-# nothing behind it is every name on the network failing to resolve.
 run_dir=/var/run/gozarbin
-missing=0
+lib=/usr/libexec/gozarbin
+failures=0
+last_check=
+health=checking
 
 listening() {
 	netstat -ln 2>/dev/null | grep -q ":$1 "
 }
 
-port_of() {
-	local port
-	port=$(uci -q get "gozarbin.main.$1")
-	[ -n "$port" ] || port=$2
-	echo "$port"
+config_value() {
+	local value
+	value=$(uci -q get "gozarbin.main.$1")
+	printf '%s\n' "${value:-$2}"
 }
 
 redirect_up() { nft list chain inet gozarbin_proxy prerouting >/dev/null 2>&1; }
-dns_up() { [ "$(/usr/libexec/gozarbin/dns.sh state)" = on ]; }
+dns_up() { [ "$("$lib/dns.sh" state)" = on ]; }
+tproxy_wanted() { [ "$(cat "$run_dir/wanted" 2>/dev/null)" = transparent ]; }
+
+report_health() {
+	[ "$(cat "$run_dir/tproxy-health" 2>/dev/null)" = "$1" ] && return 0
+	logger -t gozarbin "TProxy tunnel health: $1"
+	printf '%s\n' "$1" > "$run_dir/tproxy-health"
+}
 
 reconcile() {
-	local tproxy socks dns
-	[ "$(cat "$run_dir/wanted" 2>/dev/null)" = transparent ] || return 0
-	tproxy=$(port_of tproxy_port 1821)
-	socks=$(port_of socks_port 1819)
-	dns=$(port_of dns_port 1822)
+	local tproxy socks dns policy probe checked now routing
+	tproxy_wanted || return 0
+	tproxy=$(config_value tproxy_port 1821)
+	socks=$(config_value socks_port 1819)
+	dns=$(config_value dns_port 1822)
+	policy=$(config_value tunnel_outage direct)
 
+	# Count each completed HTTP probe once, regardless of how often LuCI or
+	# the monitor reads the cache. Missing listeners are also failures.
 	if listening "$tproxy" && listening "$socks"; then
-		missing=0
-		if ! redirect_up; then
-			logger -t gozarbin "tunnel and sing-box are both up; turning transparent mode on"
-			/usr/libexec/gozarbin/firewall.sh start >/dev/null 2>&1 || true
-		fi
-		if [ -e "$run_dir/dns-wanted" ] && listening "$dns"; then
-			if ! dns_up; then
-				logger -t gozarbin "sending the network's DNS through the tunnel"
-				/usr/libexec/gozarbin/dns.sh on
+		probe=$("$lib/connectivity.sh" status)
+		checked=$(printf '%s\n' "$probe" | jsonfilter -e '@.checked' 2>/dev/null)
+		now=$(date +%s)
+		if [ -z "$checked" ] || [ "$checked" -gt "$now" ] || [ $((now - checked)) -gt 60 ]; then
+			# Allow time for the first probe. A previously healthy route must
+			# still fail over if the monitor stops receiving fresh results.
+			if [ "$health" = healthy ]; then failures=$((failures + 1)); fi
+		elif [ "$checked" != "$last_check" ]; then
+			last_check=$checked
+			if [ "$(printf '%s\n' "$probe" | jsonfilter -e '@.reachable' 2>/dev/null)" = true ]; then
+				failures=0
+				health=healthy
+			else
+				failures=$((failures + 1))
 			fi
-		elif dns_up; then
-			logger -t gozarbin "sing-box is not answering DNS on port $dns; giving DNS back to the ISP"
-			/usr/libexec/gozarbin/dns.sh off
 		fi
-		return 0
+	else
+		failures=$((failures + 1))
+	fi
+	if [ "$failures" -ge 3 ]; then
+		failures=3
+		health=down
+	fi
+	tproxy_wanted || return 0
+
+	routing=$health
+	if [ "$health" = healthy ]; then
+		{ redirect_up || "$lib/firewall.sh" start; } && "$lib/firewall.sh" unblock || routing=error
+	elif [ "$policy" = block ]; then
+		routing=blocked
+		"$lib/firewall.sh" block || routing=error
+	elif [ "$health" = down ]; then
+		routing=direct
+		if redirect_up; then "$lib/firewall.sh" accounting || routing=error; fi
 	fi
 
-	redirect_up || dns_up || { missing=0; return 0; }
-	# sing-box takes a moment to bind after the rules go in, and the core drops
-	# its SOCKS port for a moment while it reconnects. Tearing everything down in
-	# either window is the watchdog breaking what it guards. Three checks in a
-	# row means it is really gone.
-	missing=$((missing + 1))
-	[ "$missing" -ge 3 ] || return 0
-	missing=0
-	logger -t gozarbin "the tunnel or sing-box stopped listening; taking transparent mode and DNS out so the LAN keeps working"
-	/usr/libexec/gozarbin/dns.sh off
-	/usr/libexec/gozarbin/firewall.sh accounting >/dev/null 2>&1 || true
+	if ! tproxy_wanted; then
+		"$lib/firewall.sh" stop
+		return 0
+	fi
+	if [ -e "$run_dir/dns-wanted" ] && { [ "$policy" = block ] || [ "$routing" = healthy ]; } && listening "$dns"; then
+		dns_up || "$lib/dns.sh" on
+	elif { [ "$policy" != block ] || [ ! -e "$run_dir/dns-wanted" ]; } && dns_up; then
+		"$lib/dns.sh" off
+	fi
+	if tproxy_wanted; then report_health "$routing"; fi
 }
 
 # "Iran direct" and the ad list are both rule sets that have to be downloaded,
@@ -96,7 +115,7 @@ rule_sets_missing() {
 fetch_rule_sets() {
 	local stamp="$run_dir/geo-attempt" last now
 	rule_sets_missing || return 0
-	listening "$(port_of socks_port 1819)" || return 0
+	listening "$(config_value socks_port 1819)" || return 0
 	now=$(date +%s)
 	last=$(cat "$stamp" 2>/dev/null)
 	[ -n "$last" ] && [ $((now - last)) -lt 3600 ] && return 0

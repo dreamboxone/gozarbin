@@ -30,6 +30,7 @@ if 'https://www.gstatic.com/generate_204' in a:
  print('200 0.1234' if (base/'wrong-code').exists() else '204 0.1234')
 else:
  assert 'https://www.cloudflare.com/cdn-cgi/trace' in a
+ if (base/'trace-fail').exists(): sys.exit(7)
  Path(a[a.index('-o')+1]).write_text('loc=SE\\nip=fixture\\n')
 ''')
     env = {**os.environ, 'PATH': str(base / 'bin') + ':' + os.environ['PATH'], 'FIXTURE': str(base),
@@ -40,15 +41,24 @@ else:
         return result.stdout
     run('worker')
     state = json.loads((base / 'run/state.json').read_text())
-    assert state == {'ping': 123, 'country': 'SE'}
+    assert state['checked'] > 0
+    assert {key: value for key, value in state.items() if key != 'checked'} == {
+        'ping': 123, 'country': 'SE', 'reachable': True,
+    }
     assert json.loads(run('status')) == state
+    (base / 'tproxy-health').write_text('blocked\n')
+    assert json.loads(run('status')) == {**state, 'routing': 'blocked'}
     assert len((base / 'calls').read_text().splitlines()) == 2
     (base / 'fail').touch()
     run('worker')
-    assert json.loads((base / 'run/state.json').read_text()) == {'ping': None, 'country': 'SE'}
+    state = json.loads((base / 'run/state.json').read_text())
+    assert state['ping'] is None and state['country'] == 'SE' and state['reachable']
     (base / 'fail').unlink()
     (base / 'wrong-code').touch()
     run('worker')
     assert json.loads((base / 'run/state.json').read_text())['ping'] is None
     assert len((base / 'calls').read_text().splitlines()) == 6
+    (base / 'trace-fail').touch()
+    run('worker')
+    assert not json.loads((base / 'run/state.json').read_text())['reachable']
     print('PASS: URL-test uses actual HTTP time through Gozarbin, caches results, reads exit country and rejects failures/non-204 responses')

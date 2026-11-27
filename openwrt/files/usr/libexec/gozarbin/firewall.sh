@@ -11,6 +11,7 @@ singbox_file="$run_dir/sing-box.json"
 ruleset_dir="$run_dir/rulesets"
 geo_dir=/etc/gozarbin/geo
 table_name=gozarbin_proxy
+guard_table=gozarbin_guard
 singbox=$(/usr/libexec/gozarbin/singbox.sh --path 2>/dev/null)
 
 # "all" builds the table transparent mode needs; "accounting" builds only the
@@ -148,7 +149,7 @@ accounting_rules() {
 
 tproxy_rules() {
 	local iran4 iran6
-	[ "$wanted_rules" = all ] || return 0
+	[ "$wanted_rules" != accounting ] || return 0
 	[ "$mode" = tproxy ] || return 0
 	iran4=$(iran_ranges 4)
 	iran6=$(iran_ranges 6)
@@ -156,14 +157,40 @@ tproxy_rules() {
 	echo "	set bypass4 { type ipv4_addr; flags interval; auto-merge; elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3${iran4:+, $iran4} } }"
 	echo "	set bypass6 { type ipv6_addr; flags interval; auto-merge; elements = { ::/128, ::1/128, fc00::/7, fe80::/10, ff00::/8${iran6:+, $iran6} } }"
 	echo "	chain prerouting {"
-	echo "		type filter hook prerouting priority mangle; policy accept;"
+	if [ "$wanted_rules" = block ]; then
+		echo "		type filter hook prerouting priority mangle - 1; policy accept;"
+	else
+		echo "		type filter hook prerouting priority mangle; policy accept;"
+	fi
 	echo "		iifname != @lan_ifaces return"
 	echo "		meta mark $mark return"
 	echo "		fib daddr type local return"
 	echo "		meta nfproto ipv4 ip daddr @bypass4 return"
 	echo "		meta nfproto ipv6 ip6 daddr @bypass6 return"
-	echo "		meta l4proto { tcp, udp } meta mark set $tproxy_mark tproxy to :$tproxy_port accept"
+	if [ "$wanted_rules" = block ]; then
+		echo "		meta l4proto { tcp, udp } drop"
+	else
+		echo "		meta l4proto { tcp, udp } meta mark set $tproxy_mark tproxy to :$tproxy_port accept"
+	fi
 	echo "	}"
+}
+
+# The guard runs before the redirect so it can protect both startup and an
+# outage without rebuilding the redirect or its counters.
+block_rules() {
+	[ "$mode" = tproxy ] || return 1
+	nft list chain inet "$guard_table" prerouting >/dev/null 2>&1 && return 0
+	wanted_rules=block
+	{
+		printf 'table inet %s {\n' "$guard_table"
+		tproxy_rules
+		printf '}\n'
+	} | nft -f -
+}
+
+unblock_rules() {
+	nft list table inet "$guard_table" >/dev/null 2>&1 || return 0
+	nft delete table inet "$guard_table"
 }
 
 write_rules() {
@@ -347,15 +374,18 @@ start_rules() {
 		accounting=0
 		write_rules
 	fi
-	nft -c -f "$nft_file"
+	nft -c -f "$nft_file" || return 1
+	if [ "$wanted_rules" = all ] && [ "$mode" = tproxy ]; then
+		# Marked packets must already have a route to the local socket before
+		# the redirect is installed or the outage guard can be lifted.
+		ip route add local 0.0.0.0/0 dev lo table "$route_table" || return 1
+		ip rule add fwmark "$tproxy_mark" lookup "$route_table" priority 100 || return 1
+		if [ -e /proc/net/if_inet6 ]; then
+			ip -6 route add local ::/0 dev lo table "$route_table" || return 1
+			ip -6 rule add fwmark "$tproxy_mark" lookup "$route_table" priority 100 || return 1
+		fi
+	fi
 	nft -f "$nft_file"
-	[ "$wanted_rules" = all ] && [ "$mode" = tproxy ] || return 0
-	# The TProxy mark, not Gozarbin's own: this rule sends whatever carries it to
-	# loopback, which is right for intercepted traffic and fatal for the tunnel.
-	ip rule add fwmark "$tproxy_mark" lookup "$route_table" priority 100 2>/dev/null || true
-	ip route add local 0.0.0.0/0 dev lo table "$route_table" 2>/dev/null || true
-	ip -6 rule add fwmark "$tproxy_mark" lookup "$route_table" priority 100 2>/dev/null || true
-	ip -6 route add local ::/0 dev lo table "$route_table" 2>/dev/null || true
 }
 
 # sing-box installs its own policy routing for the TUN device. Gozarbin marks every
@@ -408,12 +438,14 @@ case "${1:-}" in
 		wanted_rules=accounting
 		[ "$accounting" = 1 ] && start_rules || stop_rules
 		;;
-	stop) stop_rules; rm -f "$singbox_file"; rm -rf "$ruleset_dir" ;;
+	block) block_rules ;;
+	unblock) unblock_rules ;;
+	stop) stop_rules; unblock_rules; rm -f "$singbox_file"; rm -rf "$ruleset_dir" ;;
 	reload)
 		start_rules
 		[ "$mode" = tun ] && start_tun_escape || true
 		;;
 	singbox-config) write_singbox ;;
 	check) write_singbox; write_rules; nft -c -f "$nft_file" ;;
-	*) echo 'Usage: firewall.sh {start|accounting|stop|reload|singbox-config|check}' >&2; exit 2 ;;
+	*) echo 'Usage: firewall.sh {start|accounting|block|unblock|stop|reload|singbox-config|check}' >&2; exit 2 ;;
 esac

@@ -14,6 +14,9 @@ permissions:
   contents: read
 
 jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
   # ------------------------------------------------------------------
   # The Windows desktop target, on the latest runner. x86_64 only: the
   # arm64 MSVC target has never been verified on a real arm64 Windows
@@ -615,6 +618,39 @@ jobs:
           path: ${{ steps.collect.outputs.archive }}
           if-no-files-found: error
 
+  openwrt-smoke:
+    name: Install and upgrade ${{ matrix.format }}
+    needs: openwrt
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { release: "24.10.8", format: ipk }
+          - { release: "25.12.5", format: apk }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: gozarbin-openwrt-${{ matrix.release }}-x86_64.${{ matrix.format }}
+          path: smoke
+      - name: Verify installation, upgrade and rollback on OpenWrt
+        env:
+          OPENWRT_RELEASE: ${{ matrix.release }}
+          PACKAGE_FORMAT: ${{ matrix.format }}
+        run: |
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            bash scripts/set-release-version.sh "$GITHUB_REF_NAME"
+          fi
+          version=$(sed -n 's/^PKG_VERSION:=//p' openwrt/Makefile)
+          revision=$(sed -n 's/^PKG_RELEASE:=//p' openwrt/Makefile)
+          candidate="smoke/gozarbin-openwrt-$OPENWRT_RELEASE-x86_64.$PACKAGE_FORMAT"
+          bash scripts/smoke-openwrt-package.sh "$OPENWRT_RELEASE" "$PACKAGE_FORMAT" "$candidate" "$version-r$revision"
+
   # ------------------------------------------------------------------
   # Collect every artifact, generate SHA-256 checksums and publish.
   # Runs even if some build legs failed, so one broken target never
@@ -627,11 +663,11 @@ jobs:
   # ------------------------------------------------------------------
   release:
     name: Publish release
-    needs: [desktop, linux, linux-armv7, linux-armv7-musl, linux-musl, openwrt]
+    needs: [checks, desktop, linux, linux-armv7, linux-armv7-musl, linux-musl, openwrt, openwrt-smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.openwrt-smoke.result == 'success' && startsWith(github.ref, 'refs/tags/') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -659,6 +695,19 @@ jobs:
           echo "----- SHA256SUMS.txt -----"
           cat SHA256SUMS.txt
 
+      - name: Sign the release checksums
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.GOZARBIN_RELEASE_SIGNING_KEY }}
+        run: |
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          public_key=openwrt/files/usr/share/gozarbin/release-public.pem
+          openssl pkey -in "$key" -pubout | cmp - "$public_key"
+          { printf '%s\n' "$GITHUB_REF_NAME"; cat dist/SHA256SUMS.txt; } |
+            openssl dgst -sha256 -sign "$key" -out dist/SHA256SUMS.txt.sig
+
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
@@ -670,6 +719,13 @@ jobs:
           files: dist/**/*
           body: |
             ## Gozarbin for OpenWrt
+
+            ### 5.9.6r1
+
+            - Verify that HTTP traffic passes through the tunnel before enabling TProxy redirection.
+            - Choose between direct routing and blocking TProxy traffic during an outage.
+            - Show the active outage behavior in LuCI and restore TProxy routing after a successful check.
+            - Verify signed release checksums and restore the previous package if an in-app upgrade fails.
 
             ### 5.8.21r2
 

@@ -262,7 +262,10 @@ return view.extend({
 			failed: { text: tunnel.detail === 'psiphon' ? _('Psiphon وصل نشد') : _('سروری پیدا نشد'), dot: '' },
 			stopped: { text: _('خاموش'), dot: '' }
 		};
+		var routing = (this.connectivity || {}).routing;
 		var shown = states[tunnel.state] || states.stopped;
+		if (tunnel.state === 'connected' && (routing === 'direct' || routing === 'blocked'))
+			shown = { text: _('تونل آمادهٔ عبور ترافیک نیست'), dot: 'ae-dot-warn' };
 		var fails = Number(tunnel.fails) || 0;
 		var udpProtocol = (tunnel.protocol === 'wg' || tunnel.protocol === 'gool');
 
@@ -313,6 +316,14 @@ return view.extend({
 		if (!this.cards) return;
 		var note = this.cards.service.note, state = this.connectivity || {};
 		note.replaceChildren();
+		var routing = {
+			checking: _('در حال بررسی عبور ترافیک از تونل'),
+			direct: _('تونل در دسترس نیست. ترافیک مستقیم عبور می‌کند.'),
+			blocked: _('تا برقراری تونل، ترافیک مشمول TProxy مسدود است.'),
+			error: _('اعمال وضعیت تونل در فایروال ناموفق بود.')
+		};
+		if (Object.prototype.hasOwnProperty.call(routing, state.routing))
+			note.appendChild(E('span', { 'class': 'ae-status-ping' }, routing[state.routing]));
 		if (!this.serviceRunning) return;
 		var ping = state.ping != null && Number.isFinite(Number(state.ping)) ? Math.max(0, Math.round(Number(state.ping))) + ' ms' : '—';
 		note.appendChild(E('span', { 'class': 'ae-status-ping' }, [_('پینگ'), ': ', ltr(ping)]));
@@ -805,6 +816,13 @@ return view.extend({
 		/* One option, one source. The GeoIP ranges also go into nftables, so
 		 * traffic to an Iranian address never reaches sing-box at all; GeoSite
 		 * catches Iranian sites hosted abroad, by name. */
+		option = self.option(section, 'routing', form.ListValue, 'tunnel_outage', _('رفتار هنگام قطعی تونل'),
+			_('این گزینه برای ترافیک TCP و UDP مشمول TProxy است. دسترسی محلی و استثناهای IP فایروال حفظ می‌شوند.'));
+		option.value('direct', _('عبور مستقیم'));
+		option.value('block', _('مسدود کردن ترافیک تونلی'));
+		option.default = 'direct';
+		option.depends({ mode: 'tproxy' });
+
 		option = self.option(section, 'routing', form.Flag, 'geo_enabled', _('عبور مستقیم ترافیک ایران'),
 			_('سایت‌ها و سرویس‌های ایرانی — هم بر اساس IP و هم بر اساس نام دامنه — بدون تونل و مستقیم باز می‌شوند. فهرست‌ها در اولین اتصال خودکار دریافت می‌شوند.'));
 		option.default = '1';

@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 dreamboxone
+
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build ucode
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libjson-c-dev
+          git init "$RUNNER_TEMP/ucode"
+          git -C "$RUNNER_TEMP/ucode" fetch --depth=1 https://github.com/ucode-lang/ucode.git be92ebd706339fd4a848b88ee516b1ac4eb62ef8
+          git -C "$RUNNER_TEMP/ucode" checkout --detach FETCH_HEAD
+          cmake -S "$RUNNER_TEMP/ucode" -B "$RUNNER_TEMP/ucode-build" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DFS_SUPPORT=ON
+          cmake --build "$RUNNER_TEMP/ucode-build" --parallel 2
+          sudo cmake --install "$RUNNER_TEMP/ucode-build"
+          sudo ldconfig
+
+      - name: Run tests
+        env:
+          POSIXLY_CORRECT: 1
+          PYTHONDONTWRITEBYTECODE: 1
+        run: |
+          for test in test/test-*.py; do python3 "$test"; done
+          node test/test-i18n.cjs

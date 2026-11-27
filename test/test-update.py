@@ -22,6 +22,16 @@ with tempfile.TemporaryDirectory(prefix='gozarbin-update-test-') as temporary:
     runtime = base / 'run'; runtime.mkdir()
     version = base / 'version'; version.write_text('2.2.1-r2\n')
     system = base / 'openwrt_release'; system.write_text("DISTRIB_RELEASE='24.10.8'\nDISTRIB_ARCH='arm_cortex-a7_neon-vfpv4'\n")
+    key, public = base / 'key.pem', base / 'public.pem'
+    subprocess.run(['openssl', 'genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048',
+                    '-out', str(key)], check=True, stderr=subprocess.DEVNULL)
+    subprocess.run(['openssl', 'pkey', '-in', str(key), '-pubout', '-out', str(public)], check=True)
+
+    def sign(directory, tag):
+        payload = (tag + '\n').encode() + (directory / 'SHA256SUMS.txt').read_bytes()
+        subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key), '-out',
+                        str(directory / 'SHA256SUMS.txt.sig')], input=payload, check=True)
+
     def bundle(openwrt, extension, unsafe=False):
         name = f'gozarbin-openwrt-{openwrt}-arm_cortex-a7_neon-vfpv4.tar.gz'
         folder = name.removesuffix('.tar.gz')
@@ -38,7 +48,9 @@ with tempfile.TemporaryDirectory(prefix='gozarbin-update-test-') as temporary:
     (release / 'latest').write_text('{"tag_name":"v2.2.2"}')
     (lib / 'fetch.sh').write_text('''fetch() {
 case "$1" in */latest|*/releases?per_page=20) cp "$TEST_RELEASE/latest" "$2" ;;
-*) cp "$TEST_RELEASE/${1##*/}" "$2" ;; esac
+*) asset=${1##*/}; tag=${1%/*}; tag=${tag##*/}
+   if [ "$tag" = "$TEST_LATEST_TAG" ]; then path="$TEST_RELEASE/$asset"; else path="$TEST_RELEASE/$tag/$asset"; fi
+   cp "$path" "$2" ;; esac
 }
 ''')
     (lib / 'packages.sh').write_text('pkg_manager() { echo "${TEST_MANAGER:-opkg}"; }\npkg_installed() { [ "$1" = luci-app-gozarbin ] && [ "${TEST_LEGACY_UI:-0}" = 1 ]; }\n')
@@ -49,36 +61,71 @@ case "$1" in */latest|*/releases?per_page=20) cp "$TEST_RELEASE/latest" "$2" ;;
 case "$1" in
 print-architecture) echo 'arch all 1'; echo 'arch arm_cortex-a7_neon-vfpv4 10' ;;
 compare-versions) dpkg --compare-versions "$2" gt "$4" ;;
-install) echo "${TEST_TARGET:-2.2.2-r1}" > "$TEST_VERSION"; shift; printf '%s\\n' "$@" >> "$TEST_INSTALL_LOG" ;;
+install)
+ shift; printf '%s\\n' "$@" >> "$TEST_INSTALL_LOG"
+ case " $* " in *--force-downgrade*) echo "$TEST_PREVIOUS" ;; *) echo "${TEST_TARGET:-2.2.2-r1}" ;; esac > "$TEST_VERSION" ;;
 esac
 ''')
     (binaries / 'apk').write_text('''#!/bin/sh
 case "$1" in
 --print-arch) echo armv7 ;;
 version) echo '>' ;;
-add) echo "${TEST_TARGET:-2.2.2-r1}" > "$TEST_VERSION"; shift; printf '%s\\n' "$@" >> "$TEST_INSTALL_LOG" ;;
+add)
+ shift; printf '%s\\n' "$@" >> "$TEST_INSTALL_LOG"
+ case " $* " in */previous/*) echo "$TEST_PREVIOUS" ;; *) echo "${TEST_TARGET:-2.2.2-r1}" ;; esac > "$TEST_VERSION" ;;
 esac
 ''')
-    (binaries / 'uci').write_text('#!/bin/sh\necho 0\n')
+    (binaries / 'uci').write_text('#!/bin/sh\necho "${TEST_ENABLED:-0}"\n')
+    (binaries / 'ubus').write_text('''#!/bin/sh
+printf '{"gozarbin":{"instances":{"gozarbin":{"pid":%s},"transparent":{"pid":%s}}}}\\n' "$TEST_PID" "$TEST_PID"
+''')
+    (binaries / 'sleep').write_text('#!/bin/sh\nexit 0\n')
+    (lib / 'connectivity.sh').write_text('''#!/bin/sh
+if [ -e "$TEST_RESTART_LOG" ] && [ "${TEST_HEALTH_FAIL:-0}" = 1 ]; then
+    echo '{"reachable":false}'
+else
+    echo '{"reachable":true}'
+fi
+''')
+    (lib / 'connectivity.sh').chmod(0o755)
+    service = base / 'service'
+    service.write_text('#!/bin/sh\necho "$1" >> "$TEST_RESTART_LOG"\n')
+    service.chmod(0o755)
     (binaries / 'jsonfilter').write_text(r'''#!/usr/bin/env python3
 import json,re,sys
 args=sys.argv
-value=json.load(open(args[args.index('-i')+1]))
+value=json.load(open(args[args.index('-i')+1]) if '-i' in args else sys.stdin)
 expr=args[args.index('-e')+1][1:]
 for key,index in re.findall(r'\.([\w]+)|\[(\d+)\]',expr): value=value[key] if key else value[int(index)]
 print(json.dumps(value) if isinstance(value,(dict,list,bool)) else value)
 ''')
     for binary in binaries.iterdir(): binary.chmod(0o755)
     worker = base / 'update.sh'
-    worker.write_text(source.replace('/etc/openwrt_release', str(system)).replace('/usr/share/gozarbin/version', str(version)))
+    worker.write_text(source.replace('/etc/openwrt_release', str(system)).replace('/usr/share/gozarbin/version', str(version))
+                      .replace('/usr/share/gozarbin/release-public.pem', str(public)).replace('/etc/init.d/gozarbin', str(service)))
     env = dict(os.environ, PATH=str(binaries) + ':' + os.environ['PATH'],
                GOZARBIN_LIB=str(lib), GOZARBIN_UPDATE_RUN=str(runtime),
                TEST_VERSION=str(version), TEST_RELEASE=str(release), TEST_INSTALL_LOG=str(base / 'installed'),
-               TEST_DELTA_LOG=str(base / 'delta-log'))
+               TEST_DELTA_LOG=str(base / 'delta-log'), TEST_RESTART_LOG=str(base / 'restarted'), TEST_PID=str(os.getpid()))
 
-    def run(action):
+    def run(action, signature=True, backup=True):
+        metadata = json.loads((release / 'latest').read_text())
+        tag = metadata['tag_name'] if isinstance(metadata, dict) else next(r['tag_name'] for r in metadata if not r['draft'])
+        sign(release, tag if signature else 'v0.0.0')
+        previous = version.read_text().strip()
+        old_tag = 'v' + previous.replace('-r', 'r')
+        old = release / old_tag
+        old.mkdir(exist_ok=True)
+        platform = system.read_text().split("'")[1]
+        extension = 'apk' if env.get('TEST_MANAGER') == 'apk' else 'ipk'
+        old_name = f'gozarbin-openwrt-{platform}-arm_cortex-a7_neon-vfpv4.{extension}'
+        old_data = b'previous package'
+        (old / old_name).write_bytes(old_data)
+        (old / 'SHA256SUMS.txt').write_text(hashlib.sha256(old_data).hexdigest() + '  ' + old_name + '\n')
+        sign(old, old_tag if backup else 'v0.0.0')
         (runtime / 'lock').mkdir()
-        return subprocess.run(['sh', str(worker), 'worker-' + action], env=env, capture_output=True, text=True)
+        return subprocess.run(['sh', str(worker), 'worker-' + action], capture_output=True, text=True,
+                              env={**env, 'TEST_LATEST_TAG': tag, 'TEST_PREVIOUS': previous}, timeout=30)
 
     def state():
         import json
@@ -87,6 +134,14 @@ print(json.dumps(value) if isinstance(value,(dict,list,bool)) else value)
     assert run('check').returncode == 0 and state() == 'available'
     assert not (base / 'installed').exists()
     print('PASS: compatible release check does not install packages')
+    assert run('install', signature=False).returncode != 0
+    assert json.loads((runtime / 'state.json').read_text())['detail'] == 'signature'
+    assert not (base / 'installed').exists()
+    assert run('install', backup=False).returncode != 0
+    assert json.loads((runtime / 'state.json').read_text())['detail'] == 'backup'
+    assert not (base / 'installed').exists()
+    (base / 'delta-log').unlink()
+    print('PASS: invalid release or rollback signatures prevent installation')
     result = run('install')
     assert result.returncode == 0, result.stderr
     assert state() == 'done'
@@ -144,7 +199,9 @@ case "$1" in
 https://api.github.com/*) return 1 ;;
 https://github.com/dreamboxone/gozarbin/releases)
 printf '<meta property="og:url" content="https://github.com/dreamboxone/gozarbin/releases/tag/v5.7.29r2">' > "$2" ;;
-*) cp "$TEST_RELEASE/${1##*/}" "$2" ;; esac
+*) asset=${1##*/}; tag=${1%/*}; tag=${tag##*/}
+   if [ "$tag" = "$TEST_LATEST_TAG" ]; then path="$TEST_RELEASE/$asset"; else path="$TEST_RELEASE/$tag/$asset"; fi
+   cp "$path" "$2" ;; esac
 }
 ''')
     assert run('check').returncode == 0 and state() == 'available'
@@ -194,6 +251,18 @@ printf '<meta property="og:url" content="https://github.com/dreamboxone/gozarbin
         installed = (base / 'installed').read_text()
         assert installed.count('.' + extension) == 1 and 'luci-app-gozarbin' not in installed
         print('PASS: unified ' + extension.upper() + ' installs as one package and supports delta fetch/seed')
+
+        version.write_text('5.7.29-r1\n')
+        env.update(TEST_ENABLED='1', TEST_HEALTH_FAIL='1')
+        result = run('install')
+        assert result.returncode != 0, result.stderr
+        assert version.read_text().strip() == '5.7.29-r1'
+        snapshot = json.loads((runtime / 'state.json').read_text())
+        assert snapshot['detail'] == 'rolled_back', (snapshot, result.stdout, result.stderr)
+        assert (base / 'restarted').read_text().splitlines() == ['restart', 'restart']
+        (base / 'restarted').unlink()
+        env.update(TEST_ENABLED='0', TEST_HEALTH_FAIL='0')
+        print('PASS: ' + extension.upper() + ' restores the previous package when the restarted tunnel fails')
 
     # Model the constraint conflict observed on a router with a standalone
     # checksum-pinned interface. The same install must relax that constraint.

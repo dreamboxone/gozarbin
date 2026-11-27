@@ -5,6 +5,8 @@ set -eu
 LIB="${GOZARBIN_LIB:-/usr/libexec/gozarbin}"
 RUN="${GOZARBIN_UPDATE_RUN:-/var/run/gozarbin-update}"
 BASE=https://github.com/dreamboxone/gozarbin/releases/download
+RELEASE_KEY=/usr/share/gozarbin/release-public.pem
+SERVICE=/etc/init.d/gozarbin
 mkdir -p "$RUN"
 MAINTENANCE=/var/run/gozarbin-maintenance.lock
 release_guard() {
@@ -19,6 +21,7 @@ claim_guard() {
 download_percent=0
 install_percent=0
 emit_state() {
+	local current latest prerelease final
 	current=$(cat /usr/share/gozarbin/version 2>/dev/null || true)
 	latest=$(cat "$RUN/latest" 2>/dev/null || true)
 	prerelease=$(cat "$RUN/prerelease" 2>/dev/null || true)
@@ -40,7 +43,7 @@ case "${1:-}" in
 			if ! kill -0 "$pid" 2>/dev/null; then
 				state error interrupted
 				release_guard
-				rm -f "$RUN/pid"
+				rm -f "$RUN/pid" "$RUN/worker.sh"
 				rmdir "$RUN/lock" 2>/dev/null || true
 			fi
 		fi
@@ -66,8 +69,16 @@ case "${1:-}" in
 		rm -f "$RUN/latest" "$RUN/prerelease"
 		state starting
 		rm -f "$RUN/progress" "$RUN/download-path"
+		# Package installation replaces the installed updater. Keep the active
+		# worker, including its recovery code, on a separate file.
+		if ! cp "$0" "$RUN/worker.sh"; then
+			state error failed
+			release_guard
+			rmdir "$RUN/lock"
+			exit 1
+		fi
 		# rpcd terminates the request's process group; the worker needs its own.
-		setsid "$0" "worker-$1" > "$RUN/log" 2>&1 < /dev/null &
+		setsid /bin/sh "$RUN/worker.sh" "worker-$1" > "$RUN/log" 2>&1 < /dev/null &
 		exit 0 ;;
 	worker-check|worker-install) ;;
 	*) exit 2 ;;
@@ -75,11 +86,13 @@ esac
 work=$(mktemp -d "$RUN/work.XXXXXX")
 echo "$$" > "$RUN/pid"
 success=0
+rollback_pending=0
 cleanup() {
+	if [ "$rollback_pending" = 1 ]; then restore_previous; fi
 	release_guard
 	[ "$success" = 1 ] || state error failed
 	rm -rf "$work"
-	rm -f "$RUN/pid"
+	rm -f "$RUN/pid" "$RUN/worker.sh"
 	rmdir "$RUN/lock"
 }
 trap cleanup EXIT
@@ -100,6 +113,25 @@ case "$series" in *[!0-9.]*|'') exit 1 ;; esac
 state checking
 tag=''
 valid_tag() { printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(r[1-9][0-9]*)?$'; }
+signed_sums() {
+	local release=$1 sums=$2
+	fetch "$BASE/$release/SHA256SUMS.txt" "$sums" 60 &&
+		fetch "$BASE/$release/SHA256SUMS.txt.sig" "$sums.sig" 60 &&
+		{ printf '%s\n' "$release"; cat "$sums"; } |
+		openssl dgst -sha256 -verify "$RELEASE_KEY" -signature "$sums.sig" >/dev/null
+}
+asset_name() {
+	awk '{print $2}' "$1" | grep -E "^gozarbin-openwrt-${series%.*}[.]${series#*.}[.][0-9]+-${arch}[.]$2$" || true
+}
+asset_digest() {
+	local digest
+	digest=$(awk -v name="$2" '$2 == name {print $1}' "$1")
+	printf '%s\n' "$digest" | grep -Eq '^[0-9a-f]{64}$' || return 1
+	[ "${#digest}" = 64 ] || return 1
+	printf '%s\n' "$digest"
+}
+matches_digest() { [ "$(sha256sum "$1" | awk '{print $1}')" = "$2" ]; }
+fail_update() { state error "$1"; success=1; exit 1; }
 rm -f "$RUN/prerelease"
 if fetch 'https://api.github.com/repos/dreamboxone/gozarbin/releases?per_page=20' "$work/release.json" 45; then
 	tag=$(select_release "$work/release.json" || true)
@@ -126,16 +158,15 @@ if [ "$manager" = opkg ]; then
 else
 	[ "$(apk version -t "$target" "$current")" = '>' ] || { state current "$tag"; success=1; exit 0; }
 fi
-fetch "$BASE/$tag/SHA256SUMS.txt" "$work/sums" 60
+signed_sums "$tag" "$work/sums" || fail_update signature
 case "$manager" in opkg) ext=ipk ;; apk) ext=apk ;; esac
-name=$(awk '{print $2}' "$work/sums" | grep -E "^gozarbin-openwrt-${series}[.][0-9]+-${arch}[.]$ext$" || true)
-[ -n "$name" ] || name=$(awk '{print $2}' "$work/sums" | grep -E "^gozarbin-openwrt-${series}[.][0-9]+-${arch}[.]tar[.]gz$" || true)
+name=$(asset_name "$work/sums" "$ext")
+[ -n "$name" ] || name=$(asset_name "$work/sums" 'tar[.]gz')
 [ "$(printf '%s\n' "$name" | wc -l)" -eq 1 ] && [ -n "$name" ] || exit 1
 if [ "$1" = worker-check ]; then state available "$tag"; success=1; exit 0; fi
 free=$(df -Pk "$RUN" | awk 'END {print $4}')
 [ "$free" -gt 131072 ] || { state error space; success=1; exit 1; }
-expected=$(awk -v n="$name" '$2 == n {print $1}' "$work/sums")
-echo "$expected" | grep -Eq '^[0-9a-f]{64}$' || exit 1
+expected=$(asset_digest "$work/sums" "$name")
 state downloading bundle
 export GOZARBIN_PROGRESS="$RUN/progress"
 printf '%s' "$work/$name" > "$RUN/download-path"
@@ -145,7 +176,7 @@ if ! "$LIB/delta.sh" fetch "$BASE/$tag/$name" "$work/$name" "$expected" "$work/s
 	printf '0 %s full\n' "$total" > "$RUN/progress"
 	fetch "$BASE/$tag/$name" "$work/$name" 600
 fi
-[ "$(sha256sum "$work/$name" | awk '{print $1}')" = "$expected" ] || exit 1
+matches_digest "$work/$name" "$expected" || exit 1
 download_percent=100
 if [ -s "$RUN/progress" ]; then
 	read -r downloaded total method < "$RUN/progress"
@@ -172,7 +203,83 @@ case "$name" in
 		;;
 	*) exit 1 ;;
 esac
+stage_previous() {
+	local release old_name digest cache
+	release=v$(printf '%s' "$previous_version" | sed 's/-r/r/')
+	valid_tag "$release" || return 1
+	if ! signed_sums "$release" "$work/previous.sums"; then
+		case "$release" in *r1) release=${release%r1} ;; *) return 1 ;; esac
+		signed_sums "$release" "$work/previous.sums" || return 1
+	fi
+	old_name=$(asset_name "$work/previous.sums" "$ext")
+	digest=$(asset_digest "$work/previous.sums" "$old_name") || return 1
+	mkdir "$work/previous" || return 1
+	previous_package="$work/previous/$old_name"
+	cache=${GOZARBIN_DELTA_CACHE:-/etc/gozarbin/update-cache}/main.package
+	if [ -s "$cache" ] && matches_digest "$cache" "$digest"; then
+		cp "$cache" "$previous_package" || return 1
+	else
+		fetch "$BASE/$release/$old_name" "$previous_package" 600 || return 1
+	fi
+	matches_digest "$previous_package" "$digest"
+}
+instance_running() {
+	local pid
+	pid=$(ubus call service list '{"name":"gozarbin"}' 2>/dev/null |
+		jsonfilter -e "@.gozarbin.instances.$1.pid" 2>/dev/null || true)
+	case "$pid" in ''|*[!0-9]*|0) return 1 ;; esac
+	kill -0 "$pid" 2>/dev/null
+}
+tunnel_reachable() {
+	[ "$("$LIB/connectivity.sh" status | jsonfilter -e '@.reachable' 2>/dev/null)" = true ]
+}
+dns_ready() {
+	local port
+	[ "$("$LIB/dns.sh" state 2>/dev/null)" = on ] || return 1
+	port=$(uci -q get gozarbin.main.dns_port || true)
+	netstat -ln | grep -q ":${port:-1822} "
+}
+wait_for_service() {
+	local remaining=$1 online=$2
+	while [ "$remaining" -gt 0 ]; do
+		if instance_running gozarbin && { [ "$had_transparent" = 0 ] || instance_running transparent; } &&
+			{ [ "$had_dns" = 0 ] || dns_ready; } &&
+			{ [ "$online" = 0 ] || tunnel_reachable; }; then return 0; fi
+		remaining=$((remaining - 1))
+		sleep 5
+	done
+	return 1
+}
+restore_previous() {
+	local result=rollback_failed
+	state installing rollback
+	if { [ "$manager" = apk ] && apk add --allow-untrusted "$previous_package"; } ||
+		{ [ "$manager" = opkg ] && opkg install --force-downgrade --force-reinstall "$previous_package"; }; then
+		if [ "$(cat /usr/share/gozarbin/version 2>/dev/null)" = "$previous_version" ]; then
+			result=rolled_back
+			if [ "$was_enabled" = 1 ] && { ! "$SERVICE" restart || ! wait_for_service 12 0; }; then
+				result=rollback_service
+			fi
+		fi
+	fi
+	state error "$result"
+	success=1
+}
+previous_version=$current
+was_enabled=0
+had_transparent=0
+had_tunnel=0
+had_dns=0
+if [ "$(uci -q get gozarbin.main.enabled)" = 1 ]; then
+	was_enabled=1
+	if instance_running transparent; then had_transparent=1; fi
+	if dns_ready; then had_dns=1; fi
+	if tunnel_reachable; then had_tunnel=1; fi
+fi
+state installing preparing_backup
+stage_previous || fail_update backup
 state installing
+rollback_pending=1
 # The package manager keeps conffiles and owns all installed paths.
 case "$manager" in
 	opkg) opkg install "$@" ;;
@@ -187,11 +294,14 @@ esac
 install_percent=80
 state installing package
 installed=$(cat /usr/share/gozarbin/version)
-[ "$installed" = "$target" ] || { state error version; success=1; exit 1; }
+[ "$installed" = "$target" ] || exit 1
 install_percent=90
 state installing verifying
+if [ "$was_enabled" = 1 ]; then
+	"$SERVICE" restart && wait_for_service 36 "$had_tunnel" || exit 1
+fi
+rollback_pending=0
 "$LIB/delta.sh" seed "$BASE/$tag/$name" "$work/$name" "$expected" "$work/sums" main || true
-[ "$(uci -q get gozarbin.main.enabled)" != 1 ] || /etc/init.d/gozarbin restart
 install_percent=100
 state 'done' "$tag"
 success=1

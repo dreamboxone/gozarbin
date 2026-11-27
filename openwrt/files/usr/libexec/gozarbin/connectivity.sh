@@ -5,9 +5,18 @@ set -eu
 umask 077
 run=${GOZARBIN_CONNECT_RUN:-/var/run/gozarbin/connectivity}
 mkdir -p "$run"
-empty() { printf '{"ping":null,"country":""}\n'; }
+empty='{"ping":null,"country":""}'
+report() {
+	local result=$1 routing
+	routing=$(cat "${run%/*}/tproxy-health" 2>/dev/null || true)
+	case "$routing" in
+		checking|healthy|direct|blocked|error)
+			printf '%s,"routing":"%s"}\n' "${result%\}}" "$routing" ;;
+		*) printf '%s\n' "$result" ;;
+	esac
+}
 pid=${GOZARBIN_CONNECT_PID:-$(ubus call service list '{"name":"gozarbin"}' 2>/dev/null | jsonfilter -e '@.gozarbin.instances.gozarbin.pid' 2>/dev/null || true)}
-case "$pid" in ''|*[!0-9]*) empty; exit ;; esac
+case "$pid" in ''|*[!0-9]*) report "$empty"; exit ;; esac
 port=$(uci -q get gozarbin.main.socks_port 2>/dev/null || true)
 case "$port" in ''|*[!0-9]*) port=1819 ;; esac
 address=$(uci -q get gozarbin.main.socks_address 2>/dev/null || true)
@@ -16,13 +25,16 @@ key="$pid:$address:$port"
 case "${1:-status}" in
 	status)
 		stored=$(cat "$run/key" 2>/dev/null || true)
-		if [ "$stored" = "$key" ] && [ -s "$run/state.json" ]; then cat "$run/state.json"; else empty; fi
+		result=$empty
+		if [ "$stored" = "$key" ] && [ -s "$run/state.json" ]; then result=$(cat "$run/state.json"); fi
+		report "$result"
 		checked=$(cat "$run/checked" 2>/dev/null || true)
 		case "$checked" in ''|*[!0-9]*) checked=0 ;; esac
 		if [ -d "$run/lock" ] && [ -s "$run/pid" ]; then
 			kill -0 "$(cat "$run/pid")" 2>/dev/null || { rm -f "$run/pid"; rmdir "$run/lock" 2>/dev/null || true; }
 		fi
-		if [ "$stored" != "$key" ] || [ $(( $(date +%s) - checked )) -ge 30 ]; then
+		now=$(date +%s)
+		if [ "$stored" != "$key" ] || [ "$now" -lt "$checked" ] || [ $((now - checked)) -ge 30 ]; then
 			if mkdir "$run/lock" 2>/dev/null; then
 				setsid "$0" worker > "$run/log" 2>&1 < /dev/null &
 				echo "$!" > "$run/pid"
@@ -49,7 +61,11 @@ if curl -fsS --noproxy '' --proxy "$proxy" --connect-timeout 4 --max-time 8 \
 	--max-filesize 65536 https://www.cloudflare.com/cdn-cgi/trace -o "$run/trace"; then
 	country=$(sed -n 's/^loc=\([A-Z][A-Z]\)$/\1/p' "$run/trace" | head -n 1)
 fi
-printf '{"ping":%s,"country":"%s"}\n' "$ping" "$country" > "$run/state.new"
+reachable=false
+[ "$ping" = null ] && [ -z "$country" ] || reachable=true
+checked=$(date +%s)
+printf '{"ping":%s,"country":"%s","reachable":%s,"checked":%s}\n' \
+	"$ping" "$country" "$reachable" "$checked" > "$run/state.new"
 mv "$run/state.new" "$run/state.json"
 printf '%s' "$key" > "$run/key"
-date +%s > "$run/checked"
+printf '%s\n' "$checked" > "$run/checked"

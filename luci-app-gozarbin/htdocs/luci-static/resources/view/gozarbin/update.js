@@ -49,6 +49,15 @@ return view.extend({
 			downloading: _('در حال دریافت از GitHub…'), installing: _('در حال نصب و بررسی بسته‌ها…'),
 			done: _('به‌روزرسانی با موفقیت انجام شد.'), error: _('به‌روزرسانی ناموفق بود؛ اتصال و فضای خالی روتر را بررسی کنید.')
 		};
+		var details = {
+			signature: _('امضای انتشار تأیید نشد.'),
+			preparing_backup: _('در حال آماده‌سازی بستهٔ نسخهٔ فعلی برای بازیابی…'),
+			backup: _('بستهٔ تأییدشدهٔ نسخهٔ فعلی برای بازیابی در دسترس نیست.'),
+			rollback: _('در حال بازگرداندن نسخهٔ قبلی…'),
+			rolled_back: _('ارتقا ناموفق بود و نسخهٔ قبلی بازگردانده شد.'),
+			rollback_service: _('نسخهٔ قبلی بازگردانده شد، اما سرویس به حالت عادی برنگشت.'),
+			rollback_failed: _('بازگرداندن نسخهٔ قبلی ناموفق بود. گزارش به‌روزرسانی را بررسی کنید.')
+		};
 		var check, install;
 		function failure(error) {
 			status.hidden = false;
@@ -68,6 +77,7 @@ return view.extend({
 			prerelease.hidden = !state.prerelease || !state.latest;
 			latest.textContent = ['starting', 'checking'].indexOf(state.state) >= 0 || state.detail === 'network' ? '—' : version(state.latest);
 			status.textContent = labels[state.state] || labels.idle;
+			if (Object.prototype.hasOwnProperty.call(details, state.detail)) status.textContent = details[state.detail];
 			var upToDate = !busy && (state.state === 'current' || (state.latest && version(state.current) === version(state.latest)));
 			if (state.state === 'done' && wasBusy) completedUntil = Date.now() + 15000;
 			published.hidden = !state.latest || upToDate || busy;

@@ -20,6 +20,7 @@ aether-masque-lastconn.toml
 .*.toml.*.tmp
 *.pem
 *.key
+!/openwrt/files/usr/share/gozarbin/release-public.pem
 
 # Zero Trust routing rule files may name internal hosts.
 routes.conf

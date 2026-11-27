@@ -4,8 +4,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=gozarbin
-PKG_VERSION:=5.8.21
-PKG_RELEASE:=2
+PKG_VERSION:=5.9.6
+PKG_RELEASE:=1
 PKG_LICENSE:=AGPL-3.0-only
 PKG_LICENSE_FILES:=LICENSE
 PKG_MAINTAINER:=dreamboxone
@@ -27,7 +27,7 @@ define Package/gozarbin
   # Passwall2's own core, and depending on it would tie Gozarbin's upgrades to it.
   # Gozarbin installs a core of its own instead; see files/usr/libexec/gozarbin/singbox.sh.
   DEPENDS:=+luci-base +rpcd-mod-file +ca-bundle +libustream-mbedtls +ip-full +nftables +kmod-nft-tproxy \
-	+kmod-nft-socket +kmod-tun +curl +jsonfilter +ucode +ucode-mod-fs
+	+kmod-nft-socket +kmod-tun +curl +jsonfilter +ucode +ucode-mod-fs +openssl-util
 endef
 
 define Package/gozarbin/description
@@ -128,6 +128,7 @@ define Package/gozarbin/install
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/version $(1)/usr/share/gozarbin/version
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/files/usr/share/gozarbin/core-options.json $(1)/usr/share/gozarbin/core-options.json
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/files/usr/share/gozarbin/aether-upstream-version $(1)/usr/share/gozarbin/aether-upstream-version
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/files/usr/share/gozarbin/release-public.pem $(1)/usr/share/gozarbin/release-public.pem
 	$(INSTALL_DIR) $(1)/usr/libexec/gozarbin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/usr/libexec/gozarbin/aether-core.sh $(1)/usr/libexec/gozarbin/aether-core.sh
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/usr/libexec/gozarbin/singbox-core.sh $(1)/usr/libexec/gozarbin/singbox-core.sh

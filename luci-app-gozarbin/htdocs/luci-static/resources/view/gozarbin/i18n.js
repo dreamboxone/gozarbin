@@ -8,6 +8,22 @@ var language = 'fa';
 try { language = window.localStorage.getItem('gozarbin-language') || 'fa'; } catch (e) {}
 if (['fa', 'en', 'ru', 'zh'].indexOf(language) < 0) language = 'fa';
 var messages = {
+'امضای انتشار تأیید نشد.':['The release signature could not be verified.','Не удалось проверить подпись выпуска.','无法验证发布签名。'],
+'در حال آماده‌سازی بستهٔ نسخهٔ فعلی برای بازیابی…':['Preparing the current package for recovery…','Подготовка пакета текущей версии для восстановления…','正在准备当前版本的恢复包…'],
+'بستهٔ تأییدشدهٔ نسخهٔ فعلی برای بازیابی در دسترس نیست.':['A verified copy of the current package is unavailable for recovery.','Проверенный пакет текущей версии недоступен для восстановления.','没有可用于恢复的已验证当前版本安装包。'],
+'در حال بازگرداندن نسخهٔ قبلی…':['Restoring the previous version…','Восстановление предыдущей версии…','正在恢复上一版本…'],
+'ارتقا ناموفق بود و نسخهٔ قبلی بازگردانده شد.':['The upgrade failed and the previous version was restored.','Обновление не удалось. Предыдущая версия восстановлена.','升级失败，已恢复上一版本。'],
+'نسخهٔ قبلی بازگردانده شد، اما سرویس به حالت عادی برنگشت.':['The previous version was restored, but the service did not recover.','Предыдущая версия восстановлена, но служба не возобновила работу.','已恢复上一版本，但服务未恢复。'],
+'بازگرداندن نسخهٔ قبلی ناموفق بود. گزارش به‌روزرسانی را بررسی کنید.':['Could not restore the previous version. Check the update log.','Не удалось восстановить предыдущую версию. Проверьте журнал обновления.','无法恢复上一版本。请查看更新日志。'],
+'در حال بررسی عبور ترافیک از تونل':['Checking traffic through the tunnel','Проверка трафика через туннель','正在检查隧道流量'],
+'تونل آمادهٔ عبور ترافیک نیست':['The tunnel is not ready to carry traffic','Туннель не готов передавать трафик','隧道尚无法传输流量'],
+'تونل در دسترس نیست. ترافیک مستقیم عبور می‌کند.':['Tunnel unavailable. Traffic is going out directly.','Туннель недоступен. Трафик идёт напрямую.','隧道不可用，流量正在直连。'],
+'تا برقراری تونل، ترافیک مشمول TProxy مسدود است.':['Traffic covered by TProxy is blocked until the tunnel comes up.','Трафик, подпадающий под TProxy, заблокирован до восстановления туннеля.','隧道恢复前，受 TProxy 管理的流量将被阻止。'],
+'اعمال وضعیت تونل در فایروال ناموفق بود.':['Failed to apply the tunnel state to the firewall.','Не удалось применить состояние туннеля к межсетевому экрану.','无法将隧道状态应用到防火墙。'],
+'رفتار هنگام قطعی تونل':['When the tunnel is unavailable','При недоступности туннеля','隧道不可用时'],
+'این گزینه برای ترافیک TCP و UDP مشمول TProxy است. دسترسی محلی و استثناهای IP فایروال حفظ می‌شوند.':['Controls TCP and UDP traffic covered by TProxy. Local access and firewall IP exceptions are preserved.','Управляет трафиком TCP и UDP, подпадающим под TProxy. Локальный доступ и исключения по IP сохраняются.','适用于受 TProxy 管理的 TCP 和 UDP 流量。本地访问及防火墙 IP 例外仍然有效。'],
+'عبور مستقیم':['Route directly','Направлять напрямую','直接连接'],
+'مسدود کردن ترافیک تونلی':['Block traffic that uses the tunnel','Блокировать трафик, использующий туннель','阻止需要通过隧道的流量'],
 'پینگ':['Ping','Пинг','延迟'],
 'پیش فرض: ':['Default: ','По умолчанию: ','默认：'],
 'پیش انتشار':['Pre-release','Предварительный выпуск','预发布'],
