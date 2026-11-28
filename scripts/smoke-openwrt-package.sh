@@ -86,29 +86,40 @@ sudo sed -i "s|https://downloads.openwrt.org/|http://127.0.0.1:$port/|g" "${feed
 sudo setpriv --bounding-set=-net_admin,-sys_admin,-sys_module chroot "$root" /bin/sh -es -- "$format" "$expected" <<'OPENWRT'
 format=$1
 expected=$2
+view_version=$(printf '%s' "$expected" | tr '.' '-')
 old=/tmp/gozarbin-old.$format
 new=/tmp/gozarbin-new.$format
+assert_equal() {
+	if [ "$1" != "$2" ]; then
+		printf '%s: expected %s, got %s\n' "$3" "$2" "$1" >&2
+		return 1
+	fi
+}
+assert_file() {
+	if [ ! -s "$1" ]; then printf 'Missing or empty file: %s\n' "$1" >&2; return 1; fi
+}
 mkdir -p /var/lock /var/run
 case "$format" in
 	ipk) opkg update; opkg install "$old" ;;
 	apk) apk update; apk add --allow-untrusted "$old" ;;
 esac
-[ "$(cat /usr/share/gozarbin/version)" = 5.8.21-r2 ]
+assert_equal "$(cat /usr/share/gozarbin/version)" 5.8.21-r2 'Baseline package version'
 uci set gozarbin.main.tproxy_port=19234
 uci commit gozarbin
 case "$format" in
 	ipk) opkg install "$new" ;;
 	apk) apk add --allow-untrusted "$new" ;;
 esac
-[ "$(cat /usr/share/gozarbin/version)" = "$expected" ]
-[ "$(uci get gozarbin.main.tproxy_port)" = 19234 ]
-test -s /usr/share/gozarbin/release-public.pem
-test -s /www/luci-static/resources/view/gozarbin/update.js
+assert_equal "$(cat /usr/share/gozarbin/version)" "$expected" 'Upgraded package version'
+assert_equal "$(uci get gozarbin.main.tproxy_port)" 19234 'Configuration after upgrade'
+assert_file /usr/share/gozarbin/release-public.pem
+assert_file "/www/luci-static/resources/view/gozarbin/update-$view_version.js"
+grep -F "\"gozarbin/update-$view_version\"" /usr/share/luci/menu.d/luci-app-gozarbin.json
 openssl pkey -pubin -in /usr/share/gozarbin/release-public.pem -noout
 case "$format" in
 	ipk) opkg install --force-downgrade --force-reinstall "$old" ;;
 	apk) apk add --allow-untrusted "$old" ;;
 esac
-[ "$(cat /usr/share/gozarbin/version)" = 5.8.21-r2 ]
-[ "$(uci get gozarbin.main.tproxy_port)" = 19234 ]
+assert_equal "$(cat /usr/share/gozarbin/version)" 5.8.21-r2 'Restored package version'
+assert_equal "$(uci get gozarbin.main.tproxy_port)" 19234 'Configuration after rollback'
 OPENWRT

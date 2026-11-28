@@ -738,7 +738,7 @@ jobs:
           body: |
             ## Gozarbin for OpenWrt
 
-            ### 5.9.6r1
+            ### 5.9.7r1
 
             - Verify that HTTP traffic passes through the tunnel before enabling TProxy redirection.
             - Choose between direct routing and blocking TProxy traffic during an outage.
