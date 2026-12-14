@@ -1,6 +1,6 @@
 # تطبیق هسته اتر با گذربین
 
-مرجع: Aether 2.4.0، کامیت بالادست `d58f9d5`. تمام ۱۱۹ متغیر عمومی معرفی شده در راهنمای هسته، در جدول زیر به کنترل یا عملیات مشخص متصل هستند. نام های قدیمی CLI که فقط میانبرند، کنترل تکراری ندارند.
+مرجع: Aether 2.5.0، کامیت بالادست `88393a6`. تمام ۱۲۴ متغیر عمومی معرفی شده در راهنمای هسته، در جدول زیر به کنترل یا عملیات مشخص متصل هستند. نام های قدیمی CLI که فقط میانبرند، کنترل تکراری ندارند.
 
 هسته اتر و ابزارهای آن فقط زیر `/usr/libexec/gozarbin/cores/aether/` و سینگ باکس فقط زیر `/usr/libexec/gozarbin/cores/singbox/` قرار می گیرند. هیچ هسته ای از برنامه های دیگر استفاده یا تغییر نمی کند.
 
@@ -38,6 +38,11 @@ FinalMask و dialMode قابلیت هسته اتر نیستند؛ زیرگذر �
 | `AETHER_PERF_PROFILE` | `perf` |
 | `AETHER_LOG_LEVEL` | `log_level` |
 | `AETHER_UPSTREAM` | پراکسی بالادستی (`core_upstream`) |
+| `AETHER_HANDSHAKE_VIA` | واسط دست‌دهی HTTP/3 (`core_handshake_via`) |
+| `AETHER_NAT64` | ‏NAT64 برای WireGuard داخل MASQUE (`core_nat64`) |
+| `AETHER_OPENER` | بستهٔ آغازین HTTP/3 (`core_opener`) |
+| `AETHER_INSECURE` | صرف‌نظر از اعتبارسنجی گواهی (`core_insecure`) |
+| `AETHER_NATIVE_LIB_DIR` | پوشهٔ کتابخانه‌های بومی حامل‌ها (`core_native_lib_dir`) |
 | `AETHER_STATS` | آمار دوره‌ای هسته (`core_stats`) |
 | `AETHER_STATS_SECS` | فاصله آمار (ثانیه) (`core_stats_secs`) |
 | `AETHER_EXIT_LOC` | فیلتر کشور خروجی (`core_exit_loc`) |
@@ -81,7 +86,7 @@ FinalMask و dialMode قابلیت هسته اتر نیستند؛ زیرگذر �
 | `AETHER_MASQUE_H2_FRAGMENT` | قطعه‌بندی TLS (`core_masque_h2_fragment`) |
 | `AETHER_MASQUE_H2_FRAGMENT_SIZE` | اندازه قطعه‌های TLS (`core_masque_h2_fragment_size`) |
 | `AETHER_MASQUE_H2_FRAGMENT_DELAY` | فاصله قطعه‌های TLS (`core_masque_h2_fragment_delay`) |
-| `AETHER_MASQUE_SNI` | نام سرور MASQUE (`core_masque_sni`) |
+| `AETHER_MASQUE_SNI` | یک نام، فهرست نام‌ها یا انتخاب خودکار برای SNI اتصال MASQUE (`core_masque_sni`) |
 | `AETHER_ECH` | کلید ECH یا auto (`core_ech`) |
 | `AETHER_ECH_DNS` | حل‌کننده ECH (`core_ech_dns`) |
 | `AETHER_ECH_DOMAIN` | دامنه ECH (`core_ech_domain`) |

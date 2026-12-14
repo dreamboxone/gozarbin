@@ -738,6 +738,12 @@ jobs:
           body: |
             ## Gozarbin for OpenWrt
 
+            ### 5.9.23r1
+
+            - Bundle Aether 2.5.0, including HTTP/3 handshake handoff, NAT64 for WireGuard over MASQUE, configurable HTTP/3 openers, and multiple MASQUE server names.
+            - Add the new Aether settings to LuCI. Include the upstream scan, reconnect, certificate verification, and Tor/Psiphon routing fixes.
+            - Use the FDeghy Iran-v2ray-rules SRS files for GeoIP, GeoSite, and ad blocking. Upgrades migrate the previous default URLs and preserve custom sources.
+
             ### 5.9.7r1
 
             - Verify that HTTP traffic passes through the tunnel before enabling TProxy redirection.
@@ -753,7 +759,6 @@ jobs:
             - Use the native TUN stack with sing-box 1.15 and newer, retaining compatibility with older cores.
             - Correct the LuCI Services menu name to Gozarbin.
 
-            - Aether 2.4.0 with the complete public settings exposed in the interface.
             - One architecture package containing Gozarbin and LuCI, with differential updates.
             - Separate verified updates for private Aether and sing-box cores.
             - Basic settings, rule management, network, other settings and live logs with icons.

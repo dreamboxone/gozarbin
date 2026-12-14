@@ -159,6 +159,23 @@ with tempfile.TemporaryDirectory(prefix='gozarbin-version-cache-') as directory:
     assert len((base / 'version-calls').read_text().splitlines()) == 2
     print('PASS: version cache works without stat and refreshes after core replacement')
 
+with tempfile.TemporaryDirectory(prefix='gozarbin-bundled-version-') as directory:
+    base = Path(directory)
+    env = fixture(base)
+    version_file = base / 'bundled-version'
+    version_file.write_text('2.5.0\n')
+    env['GOZARBIN_BUNDLED_VERSION_FILE'] = str(version_file)
+    current = base / 'core/current/gozarbin'
+    current.parent.mkdir()
+    executable(current, '#!/bin/sh\necho "aether 2.4.0"\n')
+    assert subprocess.check_output(['sh', str(SCRIPT), 'path'], env=env, text=True).strip() == str(base / 'bundled')
+    assert subprocess.check_output(['sh', str(SCRIPT), 'version'], env=env, text=True).strip() == '2.5.0'
+    replacement = current.with_name('replacement')
+    executable(replacement, '#!/bin/sh\necho "aether 2.5.1"\n')
+    replacement.replace(current)
+    assert subprocess.check_output(['sh', str(SCRIPT), 'path'], env=env, text=True).strip() == str(current)
+    print('PASS: an older downloaded Aether cannot shadow the bundled core')
+
 schema = json.loads(SCHEMA.read_text())
 import re
 cli = (ROOT / 'aether/src/cli.rs').read_text()

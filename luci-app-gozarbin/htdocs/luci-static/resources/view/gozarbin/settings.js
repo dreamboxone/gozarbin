@@ -15,9 +15,9 @@
 var _ = i18n.tr;
 
 var GEO_DEFAULTS = {
-	geoip_url: 'https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geoip-ir.srs',
-	geosite_url: 'https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geosite-ir.srs',
-	geosite_ads_url: 'https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geosite-category-ads-all.srs'
+	geoip_url: 'https://raw.githubusercontent.com/FDeghy/Iran-v2ray-rules/release/srs/ir.srs',
+	geosite_url: 'https://raw.githubusercontent.com/FDeghy/Iran-v2ray-rules/release/srs/geosite-ir.srs',
+	geosite_ads_url: 'https://raw.githubusercontent.com/FDeghy/Iran-v2ray-rules/release/srs/geosite-category-ads-all.srs'
 };
 
 /* Written by the init script into /var/run/gozarbin/transparent-off. */

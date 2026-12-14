@@ -307,9 +307,9 @@ gozarbinctl update-geo
 
 | فهرست | نشانی پیش‌فرض |
 | --- | --- |
-| ‏GeoIP ایران | ‏`https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geoip-ir.srs`‏ |
-| ‏GeoSite ایران | ‏`https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geosite-ir.srs`‏ |
-| تبلیغات | ‏`https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geosite-category-ads-all.srs`‏ |
+| ‏GeoIP ایران | ‏`https://raw.githubusercontent.com/FDeghy/Iran-v2ray-rules/release/srs/ir.srs`‏ |
+| ‏GeoSite ایران | ‏`https://raw.githubusercontent.com/FDeghy/Iran-v2ray-rules/release/srs/geosite-ir.srs`‏ |
+| تبلیغات | ‏`https://raw.githubusercontent.com/FDeghy/Iran-v2ray-rules/release/srs/geosite-category-ads-all.srs`‏ |
 
 هر سه نشانی در صفحهٔ تنظیمات قابل ویرایش‌اند. دریافت اول مستقیم امتحان می‌شود و اگر جواب نداد از داخل تونل. اگر GitHub اصلاً در دسترس نبود، نشانی یک آینه را بگذارید. هم فایل `.srs` (فرمت باینری سینگ‌باکس) و هم `.json` (فرمت متنی) پذیرفته می‌شود؛ تشخیص از روی پسوند نشانی انجام می‌شود و فایل فقط وقتی جایگزین می‌شود که واقعاً یک rule-set معتبر باشد.
 
@@ -383,6 +383,12 @@ gozarbinctl psiphon off
 ```
 
 <div dir="rtl">
+
+### دست‌دهی HTTP/3 با واسط و انتخاب NAT64
+
+با اتر ۲.۵.۰ می‌توانید در «تنظیمات دیگر» یک کشور مثل `DE` یا نشانی پراکسی را در «واسط دست‌دهی HTTP/3» وارد کنید. برای استفاده، حالت HTTP/3 و IPv4 را انتخاب کنید و تور یا سایفون را به‌عنوان حامل تونل خاموش کنید. پس از دست‌دهی از راه واسط، ارتباط روی خط روتر ادامه پیدا می‌کند و موقعیت خروجی حفظ می‌شود. در همین برگه، «بستهٔ آغازین HTTP/3» نوع بستهٔ اول و «نام سرور MASQUE» یک یا چند نام SNI را تعیین می‌کند.
+
+در حالت «WireGuard داخل MASQUE»، هسته به‌طور پیش‌فرض برای پرش WireGuard از NAT64 استفاده می‌کند. در گزینهٔ NAT64 می‌توانید کشورهایی مثل `GB,NL`، پیشوند `/96` خودتان یا مقدار `off` را وارد کنید.
 
 ### قواعد دستی خود گذربین
 

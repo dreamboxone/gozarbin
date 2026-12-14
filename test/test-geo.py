@@ -19,13 +19,13 @@ with tempfile.TemporaryDirectory(prefix='gozarbin-geo-') as directory:
     base = Path(directory)
     for name in ['bin', 'lib', 'geo', 'run']:
         (base / name).mkdir()
-    (base / 'functions.sh').write_text('''config_load() { :; }
-config_get() { eval "$1=fixture:$1"; }
+    (base / 'functions.sh').write_text(r'''config_load() { :; }
+config_get() { local value="$4"; eval "$1=\$value"; }
 config_get_bool() { eval "$1=0"; }
 ''')
     (base / 'lib/fetch.sh').write_text('''fetch() {
  echo "$1" >> "$FIXTURE/downloads"
- if [ "$1" = fixture:geosite_url ] && [ -e "$FIXTURE/fail" ]; then printf invalid > "$2"
+ if [ "${1##*/}" = geosite-ir.srs ] && [ -e "$FIXTURE/fail" ]; then printf invalid > "$2"
  else printf SRSfixture > "$2"; fi
 }
 ''')
@@ -44,14 +44,20 @@ config_get_bool() { eval "$1=0"; }
     assert not (base / 'geo/geosite-ir.srs').exists()
     (base / 'geo/geosite-ir.srs').write_bytes(b'SRSprevious')
     (base / 'geo/.geosite-ir.updated').write_text('123')
+    (base / 'geo/.geosite-ir.refresh').touch()
+    (base / 'geo/.geosite-ads.refresh').touch()
     (base / 'fail').touch()
     download('geosite', 1)
     assert (base / 'geo/geosite-ir.srs').read_bytes() == b'SRSprevious'
     assert (base / 'geo/.geosite-ir.updated').read_text() == '123'
+    assert (base / 'geo/.geosite-ir.refresh').exists()
     download('ads')
     assert (base / 'geo/geosite-ads.srs').is_file()
     assert int((base / 'geo/.geosite-ads.updated').read_text()) > 0
-    assert (base / 'downloads').read_text().splitlines() == ['fixture:geoip_url', 'fixture:geosite_url', 'fixture:ads_url']
+    assert not (base / 'geo/.geosite-ads.refresh').exists()
+    source = 'https://raw.githubusercontent.com/FDeghy/Iran-v2ray-rules/release/srs/'
+    assert (base / 'downloads').read_text().splitlines() == [
+        source + name for name in ['ir.srs', 'geosite-ir.srs', 'geosite-category-ads-all.srs']]
     executable(base / 'lib/aether-core.sh', '''#!/bin/sh
 if [ "$1" = status ]; then echo '{"state":"idle","detail":""}'
 else printf '%s' "$GOZARBIN_GEO_TARGET" > "$FIXTURE/selected"; fi

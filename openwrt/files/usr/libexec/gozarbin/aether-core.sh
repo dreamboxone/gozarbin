@@ -17,6 +17,7 @@ RUN=${GOZARBIN_CORE_RUN:-/var/run/gozarbin-$PROVIDER}
 BUNDLED=${GOZARBIN_BUNDLED_CORE:-$DEFAULT_BUNDLE}
 SERVICE=${GOZARBIN_CORE_SERVICE:-/etc/init.d/gozarbin}
 SCHEMA=${GOZARBIN_CORE_SCHEMA:-/usr/share/gozarbin/core-options.json}
+BUNDLED_VERSION=${GOZARBIN_BUNDLED_VERSION_FILE:-/usr/share/gozarbin/aether-upstream-version}
 API=https://api.github.com/repos/$REPO/releases?per_page=20
 BASE=https://github.com/$REPO/releases/download
 mkdir -p "$RUN"
@@ -54,11 +55,28 @@ bounded_run() {
 }
 
 core_path() {
-	if [ -x "$ROOT/current/$BIN_NAME" ]; then printf '%s\n' "$ROOT/current/$BIN_NAME"; else printf '%s\n' "$BUNDLED"; fi
+	local candidate="$ROOT/current/$BIN_NAME" installed minimum
+	if [ -x "$candidate" ]; then
+		if [ "$PROVIDER" != aether ] || [ ! -x "$BUNDLED" ] || [ ! -r "$BUNDLED_VERSION" ]; then
+			printf '%s\n' "$candidate"
+			return
+		fi
+		installed=$(core_version "$candidate")
+		minimum=$(cat "$BUNDLED_VERSION")
+		if valid_version "$installed" && ! newer "$installed" "$minimum"; then
+			printf '%s\n' "$candidate"
+			return
+		fi
+	fi
+	printf '%s\n' "$BUNDLED"
 }
 core_version() {
 	local binary identity found cached
-	binary=$(core_path)
+	binary=${1:-$(core_path)}
+	if [ "$PROVIDER" = aether ] && [ "$binary" = "$BUNDLED" ] && [ -r "$BUNDLED_VERSION" ]; then
+		cat "$BUNDLED_VERSION"
+		return
+	fi
 	identity=$(stat -L -c '%i:%s:%Y' "$binary" 2>/dev/null || true)
 	[ -n "$identity" ] || identity=$(LC_ALL=C ls -L -lni "$binary" 2>/dev/null || true)
 	if [ -n "$identity" ] && [ -r "$RUN/version.cache" ]; then
@@ -67,8 +85,6 @@ core_version() {
 	fi
 	if [ "$PROVIDER" = singbox ]; then
 		found=$("$binary" version 2>/dev/null | sed -n 's/^sing-box version \([^ ]*\).*/\1/p' | head -n 1)
-	elif [ "$binary" = "$BUNDLED" ] && [ -r /usr/share/gozarbin/aether-upstream-version ]; then
-		found=$(cat /usr/share/gozarbin/aether-upstream-version)
 	else
 		found=$("$binary" --version 2>/dev/null | sed -n 's/^[Aa]ether v\{0,1\}\([^ ]*\).*/\1/p' | head -n 1)
 	fi
@@ -78,7 +94,13 @@ core_version() {
 	fi
 	printf '%s\n' "$found"
 }
-origin() { if [ -x "$ROOT/current/$BIN_NAME" ]; then echo upstream; else echo bundled; fi; }
+origin() { if [ "$(core_path)" = "$ROOT/current/$BIN_NAME" ]; then echo upstream; else echo bundled; fi; }
+
+psiphon_path() {
+	if [ "$(origin)" = upstream ] && [ -x "$ROOT/current/pt/psiphon-tunnel-core" ]; then echo "$ROOT/current/pt/psiphon-tunnel-core"
+	elif [ -x "$ROOT/bundled/pt/psiphon-tunnel-core" ]; then echo "$ROOT/bundled/pt/psiphon-tunnel-core"
+	else echo /usr/libexec/gozarbin/psiphon-tunnel-core; fi
+}
 asset_name() {
 	local arch
 	arch=${GOZARBIN_CORE_ARCH:-$(uname -m)}
@@ -143,13 +165,10 @@ case "${1:-status}" in
 	path) core_path; exit ;;
 	version) core_version; exit ;;
 	pt-path)
-		if [ -d "$ROOT/current/pt" ]; then echo "$ROOT/current/pt"
+		if [ "$(origin)" = upstream ] && [ -d "$ROOT/current/pt" ]; then echo "$ROOT/current/pt"
 		elif [ -d "$ROOT/bundled/pt" ]; then echo "$ROOT/bundled/pt"
 		else echo /usr/libexec/gozarbin/pt; fi; exit ;;
-	psiphon-path)
-		if [ -x "$ROOT/current/pt/psiphon-tunnel-core" ]; then echo "$ROOT/current/pt/psiphon-tunnel-core"
-		elif [ -x "$ROOT/bundled/pt/psiphon-tunnel-core" ]; then echo "$ROOT/bundled/pt/psiphon-tunnel-core"
-		else echo /usr/libexec/gozarbin/psiphon-tunnel-core; fi; exit ;;
+	psiphon-path) psiphon_path; exit ;;
 	status)
 		if [ -d "$RUN/lock" ] && [ -r "$RUN/pid" ]; then
 			pid=$(cat "$RUN/pid")
@@ -216,6 +235,12 @@ fi
 if [ "$1" = worker-register ]; then
 	state registering
 	apply_options
+	case "${AETHER_HANDSHAKE_VIA:-}" in
+		[A-Za-z][A-Za-z])
+			export AETHER_PSIPHON_BIN="${AETHER_PSIPHON_BIN:-$(psiphon_path)}"
+			export AETHER_PSIPHON_DIR="${AETHER_PSIPHON_DIR:-/var/run/gozarbin/psiphon}"
+			;;
+	esac
 	api_address=$(uci -q get gozarbin.main.enroll_address 2>/dev/null || true)
 	if [ -n "$api_address" ]; then export AETHER_API_ADDRESS="$api_address" AETHER_ENROLL_ADDRESS="$api_address"; fi
 	config=$(uci -q get gozarbin.main.config_file 2>/dev/null || true)

@@ -12,7 +12,37 @@ use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
-use crate::error::{AetherError, Result};
+use crate::error::Result;
+
+#[derive(Debug, thiserror::Error)]
+pub enum PsiphonError {
+    #[error("{0}")]
+    NotInstalled(String),
+    #[error("psiphon config {path}: {reason}")]
+    Config { path: String, reason: String },
+    #[error("psiphon config {0} is not a json object")]
+    ConfigNotAnObject(String),
+    #[error("psiphon config could not be written: {0}")]
+    ConfigNotWritten(serde_json::Error),
+    #[error("psiphon state dir {path}: {error}")]
+    StateDir { path: String, error: std::io::Error },
+    #[error("psiphon config could not be saved: {0}")]
+    ConfigNotSaved(std::io::Error),
+    #[error("psiphon would not start: {0}")]
+    NotStarted(std::io::Error),
+    #[error("psiphon gave no notice stream")]
+    NoNotices,
+    #[error("psiphon did not come up in time; it may be blocked on this network")]
+    NotReadyInTime,
+    #[error("psiphon stopped before it was ready{detail}")]
+    StoppedBeforeReady { detail: String },
+    #[error("psiphon: {0}")]
+    Io(std::io::Error),
+    #[error("psiphon stopped: {0}")]
+    Stopped(std::process::ExitStatus),
+    #[error("psiphon's listener {listen} stopped{reason}")]
+    ListenerStopped { listen: SocketAddr, reason: String },
+}
 
 const DEFAULT_BIND: &str = "127.0.0.1:1821";
 const READY_TIMEOUT_SECS: u64 = 180;
@@ -27,7 +57,7 @@ pub enum Mode {
 }
 
 pub fn mode() -> Mode {
-    let raw = std::env::var("AETHER_PSIPHON")
+    let raw = crate::settings::var("AETHER_PSIPHON")
         .unwrap_or_default()
         .trim()
         .to_lowercase();
@@ -41,14 +71,14 @@ pub fn mode() -> Mode {
 }
 
 pub fn listen_address() -> SocketAddr {
-    std::env::var("AETHER_PSIPHON_BIND")
+    crate::settings::var("AETHER_PSIPHON_BIND")
         .ok()
         .and_then(|value| value.trim().parse().ok())
         .unwrap_or_else(|| DEFAULT_BIND.parse().expect("a literal address"))
 }
 
 pub fn http_listen_address() -> Option<SocketAddr> {
-    std::env::var("AETHER_PSIPHON_HTTP")
+    crate::settings::var("AETHER_PSIPHON_HTTP")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty() && value != "off")
@@ -56,7 +86,7 @@ pub fn http_listen_address() -> Option<SocketAddr> {
 }
 
 pub fn state_dir(base_config: &str) -> PathBuf {
-    if let Some(dir) = std::env::var("AETHER_PSIPHON_DIR")
+    if let Some(dir) = crate::settings::var("AETHER_PSIPHON_DIR")
         .ok()
         .filter(|d| !d.trim().is_empty())
     {
@@ -68,14 +98,14 @@ pub fn state_dir(base_config: &str) -> PathBuf {
 }
 
 fn region() -> Option<String> {
-    std::env::var("AETHER_PSIPHON_REGION")
+    crate::settings::var("AETHER_PSIPHON_REGION")
         .ok()
         .map(|value| value.trim().to_uppercase())
         .filter(|value| value.len() == 2 && value.chars().all(|c| c.is_ascii_alphabetic()))
 }
 
-fn ready_timeout() -> Duration {
-    let secs = std::env::var("AETHER_PSIPHON_READY_SECS")
+pub(crate) fn ready_timeout() -> Duration {
+    let secs = crate::settings::var("AETHER_PSIPHON_READY_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&v| v > 0)
@@ -102,10 +132,7 @@ fn search_dirs() -> Vec<PathBuf> {
         }
     }
 
-    dirs.push(PathBuf::from("."));
-    dirs.push(PathBuf::from("pt"));
-
-    if let Ok(path) = std::env::var("PATH") {
+    if let Ok(path) = crate::settings::var("PATH") {
         dirs.extend(std::env::split_paths(&path));
     }
 
@@ -113,12 +140,30 @@ fn search_dirs() -> Vec<PathBuf> {
 }
 
 pub fn binary() -> Option<PathBuf> {
-    if let Some(given) = std::env::var("AETHER_PSIPHON_BIN")
+    if let Some(given) = crate::settings::var("AETHER_PSIPHON_BIN")
         .ok()
         .map(|v| PathBuf::from(v.trim()))
         .filter(|p| p.is_file())
     {
         return Some(given);
+    }
+
+    // Android 10+ W^X SELinux forbids execve() from writable app data directories;
+    // clients ship transports inside nativeLibraryDir as libpsiphon*.so.
+    if let Ok(native_dir) = crate::settings::var("AETHER_NATIVE_LIB_DIR") {
+        let dir = PathBuf::from(native_dir.trim());
+        if !native_dir.trim().is_empty() {
+            for name in [
+                "libpsiphon.so",
+                "libpsiphon-tunnel-core.so",
+                "psiphon-tunnel-core",
+            ] {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
     }
 
     let suffix = exe_suffix();
@@ -138,14 +183,18 @@ pub fn binary() -> Option<PathBuf> {
 /// a list carried along, in the form the remote list unpacks to, so the first connection does not
 /// depend on downloading that list. A fetched list is merged on top of it, as the client does.
 pub fn server_entries() -> Option<PathBuf> {
-    std::env::var("AETHER_PSIPHON_SERVER_ENTRIES")
+    crate::settings::var("AETHER_PSIPHON_SERVER_ENTRIES")
         .ok()
         .map(|v| PathBuf::from(v.trim()))
         .filter(|p| !p.as_os_str().is_empty() && p.is_file())
 }
 
 /// The arguments the client is started with: its config, its data root, and the entries file when there is one.
-fn client_arguments(config_path: &Path, state: &Path, entries: Option<&Path>) -> Vec<std::ffi::OsString> {
+fn client_arguments(
+    config_path: &Path,
+    state: &Path,
+    entries: Option<&Path>,
+) -> Vec<std::ffi::OsString> {
     let mut arguments: Vec<std::ffi::OsString> = vec![
         "-config".into(),
         config_path.as_os_str().to_owned(),
@@ -209,7 +258,7 @@ pub fn install_hint() -> String {
 
     let looked = search_dirs()
         .iter()
-        .take(4)
+        .take(2)
         .map(|dir| dir.display().to_string())
         .collect::<Vec<_>>()
         .join(", ");
@@ -217,9 +266,9 @@ pub fn install_hint() -> String {
     format!(
         "psiphon needs the psiphon-tunnel-core console client, and it was not in {looked} or on \
          PATH. every release archive ships it in the pt folder beside the binary, so keep that \
-         folder next to aether instead of moving the binary out on its own. from source run \
-         'bash psiphon-build.sh {goos} {goarch} pt'. point AETHER_PSIPHON_BIN at one you already \
-         have"
+         folder next to aether instead of moving the binary out on its own. from source build it \
+         into that folder with 'bash psiphon-build.sh {goos} {goarch} <folder>'. point \
+         AETHER_PSIPHON_BIN at one you already have"
     )
 }
 
@@ -285,7 +334,7 @@ pub enum Shape {
 }
 
 pub fn shape() -> Shape {
-    match std::env::var("AETHER_PSIPHON_MODE")
+    match crate::settings::var("AETHER_PSIPHON_MODE")
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase()
@@ -329,7 +378,7 @@ fn client_platform() -> String {
 }
 
 fn env_or(name: &str, fallback: &str) -> String {
-    std::env::var(name)
+    crate::settings::var(name)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -344,9 +393,10 @@ fn cdn_candidates(raw: &str) -> Vec<String> {
 }
 
 fn put_cdn_fronting(map: &mut serde_json::Map<String, serde_json::Value>) {
-    let addresses = cdn_candidates(&std::env::var("AETHER_PSIPHON_CDN_IPS").unwrap_or_default());
-    let names = cdn_candidates(&std::env::var("AETHER_PSIPHON_CDN_SNI").unwrap_or_default());
-    let sets = cdn_candidates(&std::env::var("AETHER_PSIPHON_CDN_SETS").unwrap_or_default());
+    let addresses =
+        cdn_candidates(&crate::settings::var("AETHER_PSIPHON_CDN_IPS").unwrap_or_default());
+    let names = cdn_candidates(&crate::settings::var("AETHER_PSIPHON_CDN_SNI").unwrap_or_default());
+    let sets = cdn_candidates(&crate::settings::var("AETHER_PSIPHON_CDN_SETS").unwrap_or_default());
 
     if !addresses.is_empty() {
         let mut spec = serde_json::Map::new();
@@ -378,7 +428,7 @@ fn put_cdn_fronting(map: &mut serde_json::Map<String, serde_json::Value>) {
 }
 
 fn read_base_config() -> Result<Option<serde_json::Value>> {
-    let path = match std::env::var("AETHER_PSIPHON_CONFIG")
+    let path = match crate::settings::var("AETHER_PSIPHON_CONFIG")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -387,16 +437,18 @@ fn read_base_config() -> Result<Option<serde_json::Value>> {
         None => return Ok(None),
     };
 
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| AetherError::Other(format!("psiphon config {path}: {e}")))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| PsiphonError::Config {
+        path: path.clone(),
+        reason: e.to_string(),
+    })?;
 
-    let parsed: serde_json::Value =
-        json5_ish(&text).map_err(|e| AetherError::Other(format!("psiphon config {path}: {e}")))?;
+    let parsed: serde_json::Value = json5_ish(&text).map_err(|e| PsiphonError::Config {
+        path: path.clone(),
+        reason: e.to_string(),
+    })?;
 
     if !parsed.is_object() {
-        return Err(AetherError::Other(format!(
-            "psiphon config {path} is not a json object"
-        )));
+        return Err(PsiphonError::ConfigNotAnObject(path).into());
     }
 
     log::info!("[*] psiphon settings read from {path}");
@@ -454,7 +506,7 @@ fn json5_ish(text: &str) -> std::result::Result<serde_json::Value, serde_json::E
 }
 
 fn listen_interface(socks: SocketAddr) -> Option<String> {
-    if let Some(name) = std::env::var("AETHER_PSIPHON_INTERFACE")
+    if let Some(name) = crate::settings::var("AETHER_PSIPHON_INTERFACE")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -500,12 +552,24 @@ fn effective_ip(socks: SocketAddr, placement: Placement) -> std::net::IpAddr {
     }
 }
 
+#[cfg(test)]
 fn build_config(
     state: &Path,
     socks: SocketAddr,
     http: Option<SocketAddr>,
     upstream: Option<String>,
     placement: Placement,
+) -> Result<String> {
+    build_config_in(state, socks, http, upstream, placement, None)
+}
+
+fn build_config_in(
+    state: &Path,
+    socks: SocketAddr,
+    http: Option<SocketAddr>,
+    upstream: Option<String>,
+    placement: Placement,
+    egress: Option<&str>,
 ) -> Result<String> {
     let mut map = serde_json::Map::new();
 
@@ -570,10 +634,12 @@ fn build_config(
             map.insert("DisableTactics".into(), serde_json::Value::from(true));
         }
         (false, Shape::Direct) => {
-            map.insert(
-                "LimitTunnelProtocols".into(),
-                serde_json::json!(NON_INPROXY_PROTOCOLS),
-            );
+            let unfronted: Vec<&str> = NON_INPROXY_PROTOCOLS
+                .iter()
+                .copied()
+                .filter(|name| !name.starts_with("FRONTED"))
+                .collect();
+            map.insert("LimitTunnelProtocols".into(), serde_json::json!(unfronted));
             map.insert("DisableTactics".into(), serde_json::Value::from(true));
         }
     }
@@ -615,7 +681,7 @@ fn build_config(
         // Not even one that a config of the user's own names, written in any case: Psiphon reads
         // the keys of its config regardless of case.
         Placement::BehindHeld => {
-            let named = std::env::var("AETHER_PSIPHON_INTERFACE")
+            let named = crate::settings::var("AETHER_PSIPHON_INTERFACE")
                 .is_ok_and(|name| !name.trim().is_empty())
                 || map
                     .keys()
@@ -650,7 +716,7 @@ fn build_config(
         }
     }
 
-    if let Some(code) = region() {
+    if let Some(code) = egress.map(str::to_string).or_else(region) {
         log::info!("[*] psiphon is asked to leave from {code}");
         map.insert("EgressRegion".into(), serde_json::Value::from(code));
     }
@@ -662,15 +728,27 @@ fn build_config(
 
     log::info!(
         "[*] psiphon shape: {chosen:?}{}",
-        if through_proxy {
-            ", dialled through a proxy so only tcp protocols are offered and its tactics are off"
-        } else {
-            ""
-        }
+        proxy_note(through_proxy, &map)
     );
 
     serde_json::to_string(&serde_json::Value::Object(map))
-        .map_err(|e| AetherError::Other(format!("psiphon config could not be written: {e}")))
+        .map_err(|e| PsiphonError::ConfigNotWritten(e).into())
+}
+
+fn proxy_note(
+    through_proxy: bool,
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> &'static str {
+    let tactics_off = map.get("DisableTactics") == Some(&serde_json::Value::Bool(true));
+    match (through_proxy, tactics_off) {
+        (false, _) => "",
+        (true, true) => {
+            ", dialled through a proxy so only tcp protocols are offered and its tactics are off"
+        }
+        (true, false) => {
+            ", dialled through a proxy so only tcp protocols are offered; its tactics are on, as the psiphon config asks"
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -688,13 +766,13 @@ pub struct Running {
 }
 
 impl Running {
+    pub(crate) fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     pub async fn wait(&mut self) -> Result<()> {
-        let status = self
-            .child
-            .wait()
-            .await
-            .map_err(|e| AetherError::Other(format!("psiphon: {e}")))?;
-        Err(AetherError::Other(format!("psiphon stopped: {status}")))
+        let status = self.child.wait().await.map_err(PsiphonError::Io)?;
+        Err(PsiphonError::Stopped(status).into())
     }
 }
 
@@ -763,26 +841,52 @@ pub async fn start(
     upstream: Option<String>,
     placement: Placement,
 ) -> Result<Running> {
-    let exe = binary().ok_or_else(|| AetherError::Other(install_hint()))?;
+    start_in(state, socks, http, upstream, placement, None).await
+}
 
-    std::fs::create_dir_all(state)
-        .map_err(|e| AetherError::Other(format!("psiphon state dir {}: {e}", state.display())))?;
+pub(crate) async fn start_for_region(
+    state: &Path,
+    upstream: Option<String>,
+    region: &str,
+) -> Result<Running> {
+    start_in(
+        state,
+        BEHIND_HELD,
+        None,
+        upstream,
+        Placement::BehindHeld,
+        Some(region),
+    )
+    .await
+}
 
-    let config = build_config(state, socks, http, upstream, placement)?;
+async fn start_in(
+    state: &Path,
+    socks: SocketAddr,
+    http: Option<SocketAddr>,
+    upstream: Option<String>,
+    placement: Placement,
+    egress: Option<&str>,
+) -> Result<Running> {
+    let exe = binary().ok_or_else(|| PsiphonError::NotInstalled(install_hint()))?;
+
+    std::fs::create_dir_all(state).map_err(|error| PsiphonError::StateDir {
+        path: state.display().to_string(),
+        error,
+    })?;
+
+    let config = build_config_in(state, socks, http, upstream, placement, egress)?;
     let config_path = state.join("aether-psiphon.json");
-    std::fs::write(&config_path, config)
-        .map_err(|e| AetherError::Other(format!("psiphon config could not be saved: {e}")))?;
-    // The config can carry the password of the upstream proxy.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600));
-    }
+    crate::config::write_private_file(&config_path, &config)
+        .map_err(PsiphonError::ConfigNotSaved)?;
 
     log::info!("[*] starting psiphon from {}", exe.display());
     let entries = server_entries();
     if let Some(path) = &entries {
-        log::info!("[*] psiphon starts with the server entries in {}", path.display());
+        log::info!(
+            "[*] psiphon starts with the server entries in {}",
+            path.display()
+        );
     }
 
     let mut command = Command::new(&exe);
@@ -792,31 +896,24 @@ pub async fn start(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    // kill_on_drop only helps when aether unwinds. A service manager stops it
-    // with SIGTERM, which ends the process without dropping anything, and
-    // psiphon would live on holding its port so the next start cannot bind it.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     unsafe {
-        command.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
-                return Err(std::io::Error::last_os_error());
+        let parent_pid = std::process::id();
+        command.pre_exec(move || {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            if libc::getppid() as u32 != parent_pid {
+                libc::_exit(1);
             }
             Ok(())
         });
     }
-
     if let Some((key, value)) = ca_store_env() {
         log::info!("[*] psiphon trusts the ca store at {value}");
         command.env(key, value);
     }
-    let mut child = command
-        .spawn()
-        .map_err(|e| AetherError::Other(format!("psiphon would not start: {e}")))?;
+    let mut child = command.spawn().map_err(PsiphonError::NotStarted)?;
 
-    let notices = child
-        .stderr
-        .take()
-        .ok_or_else(|| AetherError::Other("psiphon gave no notice stream".into()))?;
+    let notices = child.stderr.take().ok_or(PsiphonError::NoNotices)?;
 
     if let Some(out) = child.stdout.take() {
         tokio::spawn(async move {
@@ -831,21 +928,21 @@ pub async fn start(
     let mut socks_port: Option<u16> = None;
     let mut http_port: Option<u16> = None;
     let mut tunnelled = false;
+    let mut early_output = EarlyOutput::default();
 
     let deadline = tokio::time::Instant::now() + ready_timeout();
 
     loop {
         let line = match tokio::time::timeout_at(deadline, lines.next_line()).await {
-            Err(_) => {
-                return Err(AetherError::Other(
-                    "psiphon did not come up in time; it may be blocked on this network".into(),
-                ))
-            }
-            Ok(Err(e)) => return Err(AetherError::Other(format!("psiphon: {e}"))),
+            Err(_) => return Err(PsiphonError::NotReadyInTime.into()),
+            Ok(Err(e)) => return Err(PsiphonError::Io(e).into()),
             Ok(Ok(None)) => {
-                return Err(AetherError::Other(
-                    "psiphon stopped before it was ready".into(),
-                ))
+                let status = tokio::time::timeout(Duration::from_millis(500), child.wait())
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok());
+                let detail = format_early_exit_detail(status, &early_output.lines());
+                return Err(PsiphonError::StoppedBeforeReady { detail }.into());
             }
             Ok(Ok(Some(line))) => line,
         };
@@ -854,6 +951,7 @@ pub async fn start(
             Ok(notice) => notice,
             Err(_) => {
                 log::debug!("[psiphon] {line}");
+                early_output.note(&line);
                 continue;
             }
         };
@@ -910,6 +1008,50 @@ pub async fn start(
     Ok(Running { child, socks, http })
 }
 
+#[derive(Default)]
+struct EarlyOutput {
+    first: Vec<String>,
+    last: Option<String>,
+}
+
+impl EarlyOutput {
+    fn note(&mut self, line: &str) {
+        let line = line.trim();
+        if line.is_empty() {
+            return;
+        }
+        let capped: String = line.chars().take(240).collect();
+        if self.first.len() < 2 {
+            self.first.push(capped);
+        } else {
+            self.last = Some(capped);
+        }
+    }
+
+    fn lines(&self) -> Vec<&str> {
+        self.first
+            .iter()
+            .map(String::as_str)
+            .chain(self.last.as_deref())
+            .collect()
+    }
+}
+
+fn format_early_exit_detail(status: Option<std::process::ExitStatus>, lines: &[&str]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(s) = status {
+        parts.push(s.to_string());
+    }
+    if !lines.is_empty() {
+        parts.push(lines.join(" | "));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", parts.join(": "))
+    }
+}
+
 fn announce(proxy: SocketAddr, what: &'static str) {
     let proxy = crate::socks::dialable(proxy);
     tokio::spawn(async move {
@@ -951,13 +1093,13 @@ pub async fn run_only(
     log::info!("[+] psiphon is ready; {listen} leaves through psiphon");
     announce(running.socks, "psiphon");
 
-    relay_to(running, listen, listener, http).await
+    relay_to(running, listen, listener, http, crate::socks::Count::Here).await
 }
 
 pub async fn run_chain(through: SocketAddr, state: PathBuf) -> Result<()> {
     // Without the program nothing would ever serve the listener the user dials: say so now, not
     // once the tunnel is up.
-    binary().ok_or_else(|| AetherError::Other(install_hint()))?;
+    binary().ok_or_else(|| PsiphonError::NotInstalled(install_hint()))?;
     let listen = listen_address();
     // Held from the start, as the core holds its own: the user dials Psiphon's listener while the
     // tunnel and Psiphon come up, and no other program may take it meanwhile. Psiphon listens on
@@ -981,7 +1123,14 @@ pub async fn run_chain(through: SocketAddr, state: PathBuf) -> Result<()> {
     log::info!("[+] psiphon is ready; {listen} leaves through psiphon, carried by the tunnel");
     announce(running.socks, "psiphon through the tunnel");
 
-    relay_to(running, listen, socks_listener, http).await
+    relay_to(
+        running,
+        listen,
+        socks_listener,
+        http,
+        crate::socks::Count::FurtherOn,
+    )
+    .await
 }
 
 /// Binds Psiphon's http proxy when one is asked for, with --psiphon-http, to be held for it: the
@@ -1005,14 +1154,48 @@ async fn relay_to(
     listen: SocketAddr,
     socks_listener: tokio::net::TcpListener,
     http: Option<(SocketAddr, tokio::net::TcpListener)>,
+    count: crate::socks::Count,
 ) -> Result<()> {
-    let socks_relay = crate::socks::forward(socks_listener, "psiphon socks5", running.socks);
+    let routed = crate::socks::routes_given();
+    let through = crate::upstream::Upstream::parse(&format!("socks5://{}", running.socks))?;
+    let connector = move |host: String, port: u16| {
+        let through = through.clone();
+        async move {
+            through
+                .connect_host(&host, port)
+                .await
+                .map_err(std::io::Error::other)
+        }
+    };
+    let behind_socks = running.socks;
+    let http_connector = connector.clone();
+    let socks_relay = async move {
+        if routed {
+            crate::socks::serve_connector(socks_listener, "psiphon socks5", true, count, connector)
+                .await
+        } else {
+            crate::socks::forward(socks_listener, "psiphon socks5", behind_socks, count).await
+        }
+    };
     let behind_http = running.http;
     let http_relay = async {
         match (http, behind_http) {
+            (Some((address, listener)), _) if routed => {
+                if let Err(e) = crate::socks::serve_http_connector(
+                    listener,
+                    "psiphon http proxy",
+                    count,
+                    http_connector,
+                )
+                .await
+                {
+                    log::error!("[-] psiphon's http proxy on {address} stopped: {e}");
+                }
+            }
             (Some((address, listener)), Some(behind)) if behind.port() != 0 => {
                 log::info!("[+] psiphon http proxy on {address}");
-                if let Err(e) = crate::socks::forward(listener, "psiphon http proxy", behind).await
+                if let Err(e) =
+                    crate::socks::forward(listener, "psiphon http proxy", behind, count).await
                 {
                     log::error!("[-] psiphon's http proxy on {address} stopped: {e}");
                 }
@@ -1030,10 +1213,11 @@ async fn relay_to(
 
     tokio::select! {
         ended = running.wait() => ended,
-        relayed = socks_relay => Err(AetherError::Other(match relayed {
-            Err(e) => format!("psiphon's listener {listen} stopped: {e}"),
-            Ok(()) => format!("psiphon's listener {listen} stopped"),
-        })),
+        relayed = socks_relay => Err(PsiphonError::ListenerStopped {
+            listen,
+            reason: relayed.err().map(|e| format!(": {e}")).unwrap_or_default(),
+        }
+        .into()),
         never = http_relay => match never {},
     }
 }
@@ -1045,7 +1229,7 @@ const BEHIND_HELD: SocketAddr =
 
 /// Starts Psiphon for the tunnel to be dialled through: its socks5 address, and the handle that ends
 /// it with the core.
-pub async fn start_reverse(state: PathBuf) -> Result<(SocketAddr, tokio::task::AbortHandle)> {
+pub async fn start_reverse(state: PathBuf) -> Result<(SocketAddr, crate::carrier::Carrier)> {
     let listen = listen_address();
     let http = http_listen_address();
     log::info!("[*] starting psiphon; the tunnel will be dialled through it");
@@ -1060,13 +1244,9 @@ pub async fn start_reverse(state: PathBuf) -> Result<(SocketAddr, tokio::task::A
     announce(socks, "psiphon");
 
     // Ended, it drops `running`, which stops the program.
-    let waiting = tokio::spawn(async move {
-        if let Err(e) = running.wait().await {
-            log::error!("[-] psiphon: {e}");
-        }
-    });
+    let waiting = tokio::spawn(async move { running.wait().await });
 
-    Ok((socks, waiting.abort_handle()))
+    Ok((socks, waiting))
 }
 
 /// Waits for the core's socks5 server on `through`: the core holds its listener from its start
@@ -1103,7 +1283,7 @@ mod tests {
             "AETHER_PSIPHON_SERVER_ENTRIES",
             "AETHER_PSIPHON_CONFIG",
         ] {
-            std::env::remove_var(name);
+            crate::settings::remove(name);
         }
     }
 
@@ -1113,22 +1293,34 @@ mod tests {
 
         clear();
         assert!(server_entries().is_none());
-        std::env::set_var("AETHER_PSIPHON_SERVER_ENTRIES", "/nowhere/entries.txt");
-        assert!(server_entries().is_none(), "a file that is not there is no file");
+        crate::settings::set("AETHER_PSIPHON_SERVER_ENTRIES", "/nowhere/entries.txt");
+        assert!(
+            server_entries().is_none(),
+            "a file that is not there is no file"
+        );
 
-        let path = std::env::temp_dir().join(format!("aether-psi-entries-{}.txt", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("aether-psi-entries-{}.txt", std::process::id()));
         std::fs::write(&path, "0 0 0 0 {}\n").expect("write");
-        std::env::set_var("AETHER_PSIPHON_SERVER_ENTRIES", &path);
+        crate::settings::set("AETHER_PSIPHON_SERVER_ENTRIES", path.to_string_lossy());
         assert_eq!(server_entries(), Some(path.clone()));
 
-        let with = client_arguments(std::path::Path::new("cfg.json"), std::path::Path::new("state"), Some(&path));
+        let with = client_arguments(
+            std::path::Path::new("cfg.json"),
+            std::path::Path::new("state"),
+            Some(&path),
+        );
         assert_eq!(with.len(), 6);
         assert_eq!(with[0], "-config");
         assert_eq!(with[2], "-dataRootDirectory");
         assert_eq!(with[4], "-serverList");
         assert_eq!(with[5], path.clone().into_os_string());
 
-        let without = client_arguments(std::path::Path::new("cfg.json"), std::path::Path::new("state"), None);
+        let without = client_arguments(
+            std::path::Path::new("cfg.json"),
+            std::path::Path::new("state"),
+            None,
+        );
         assert_eq!(without.len(), 4);
         assert!(!without.iter().any(|a| a == "-serverList"));
 
@@ -1143,19 +1335,19 @@ mod tests {
         clear();
         assert_eq!(mode(), Mode::Off);
         for written in ["1", "on", "chain", "yes"] {
-            std::env::set_var("AETHER_PSIPHON", written);
+            crate::settings::set("AETHER_PSIPHON", written);
             assert_eq!(mode(), Mode::Chain, "{written}");
         }
         for written in ["reverse", "rev", "warp-over-psiphon"] {
-            std::env::set_var("AETHER_PSIPHON", written);
+            crate::settings::set("AETHER_PSIPHON", written);
             assert_eq!(mode(), Mode::Reverse, "{written}");
         }
         for written in ["only", "alone", "psiphon-only", "direct"] {
-            std::env::set_var("AETHER_PSIPHON", written);
+            crate::settings::set("AETHER_PSIPHON", written);
             assert_eq!(mode(), Mode::Only, "{written}");
         }
         for written in ["off", "0", "no", "false"] {
-            std::env::set_var("AETHER_PSIPHON", written);
+            crate::settings::set("AETHER_PSIPHON", written);
             assert_eq!(mode(), Mode::Off, "{written}");
         }
 
@@ -1168,7 +1360,7 @@ mod tests {
 
         clear();
         assert_eq!(state_dir("/tmp/id"), PathBuf::from("/tmp/id-psiphon"));
-        std::env::set_var("AETHER_PSIPHON_DIR", "/var/psi");
+        crate::settings::set("AETHER_PSIPHON_DIR", "/var/psi");
         assert_eq!(state_dir("/tmp/id"), PathBuf::from("/var/psi"));
 
         clear();
@@ -1180,9 +1372,9 @@ mod tests {
 
         clear();
         assert!(region().is_none());
-        std::env::set_var("AETHER_PSIPHON_REGION", "de");
+        crate::settings::set("AETHER_PSIPHON_REGION", "de");
         assert_eq!(region().as_deref(), Some("DE"));
-        std::env::set_var("AETHER_PSIPHON_REGION", "germany");
+        crate::settings::set("AETHER_PSIPHON_REGION", "germany");
         assert!(region().is_none());
 
         clear();
@@ -1267,6 +1459,49 @@ mod tests {
     }
 
     #[test]
+    fn psiphon_errors_read_as_they_did_before_they_had_a_type() {
+        let detail = |error: PsiphonError| crate::error::AetherError::from(error).detail();
+        assert_eq!(
+            detail(PsiphonError::NoNotices),
+            "psiphon gave no notice stream"
+        );
+        assert_eq!(
+            detail(PsiphonError::ConfigNotAnObject("base.json".into())),
+            "psiphon config base.json is not a json object"
+        );
+        let listen: SocketAddr = "127.0.0.1:1821".parse().expect("an address");
+        assert_eq!(
+            detail(PsiphonError::ListenerStopped {
+                listen,
+                reason: String::new(),
+            }),
+            "psiphon's listener 127.0.0.1:1821 stopped"
+        );
+        assert_eq!(
+            detail(PsiphonError::ListenerStopped {
+                listen,
+                reason: ": refused".into(),
+            }),
+            "psiphon's listener 127.0.0.1:1821 stopped: refused"
+        );
+    }
+
+    #[test]
+    fn the_log_says_tactics_are_off_only_when_the_final_config_has_them_off() {
+        let config = |tactics: Option<bool>| {
+            let mut map = serde_json::Map::new();
+            if let Some(off) = tactics {
+                map.insert("DisableTactics".into(), serde_json::Value::from(off));
+            }
+            map
+        };
+        assert!(proxy_note(true, &config(Some(true))).ends_with("its tactics are off"));
+        assert!(proxy_note(true, &config(Some(false))).contains("its tactics are on"));
+        assert!(proxy_note(true, &config(None)).contains("its tactics are on"));
+        assert_eq!(proxy_note(false, &config(Some(true))), "");
+    }
+
+    #[test]
     fn the_server_list_url_travels_base64_encoded() {
         let _held = hold();
 
@@ -1330,7 +1565,7 @@ mod tests {
         let dir = std::env::temp_dir();
         let path = dir.join(format!("aether-psi-{}.json", std::process::id()));
         std::fs::write(&path, r#"{"SponsorId": "MINE"}"#).expect("write");
-        std::env::set_var("AETHER_PSIPHON_CONFIG", &path);
+        crate::settings::set("AETHER_PSIPHON_CONFIG", path.to_string_lossy());
 
         let text = build_config(
             &dir,
@@ -1344,8 +1579,35 @@ mod tests {
         assert_eq!(parsed["SponsorId"], "MINE");
         assert_eq!(parsed["PropagationChannelId"], PROPAGATION_CHANNEL_ID);
 
-        std::env::remove_var("AETHER_PSIPHON_CONFIG");
+        crate::settings::remove("AETHER_PSIPHON_CONFIG");
         let _ = std::fs::remove_file(&path);
+
+        clear();
+    }
+
+    #[test]
+    fn the_direct_shape_offers_no_fronting_without_an_upstream_either() {
+        let _held = hold();
+
+        clear();
+        crate::settings::set("AETHER_PSIPHON_MODE", "direct");
+        let text = build_config(
+            &std::env::temp_dir(),
+            "127.0.0.1:1821".parse().expect("an address"),
+            None,
+            None,
+            Placement::Dialled,
+        )
+        .expect("a config");
+        crate::settings::remove("AETHER_PSIPHON_MODE");
+        let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+        let offered = parsed["LimitTunnelProtocols"]
+            .as_array()
+            .expect("a protocol list");
+        assert!(!offered.is_empty());
+        assert!(offered
+            .iter()
+            .all(|name| !name.as_str().unwrap_or("").starts_with("FRONTED")));
 
         clear();
     }
@@ -1355,13 +1617,13 @@ mod tests {
         let _held = hold();
 
         clear();
-        std::env::set_var("AETHER_PSIPHON_MODE", "cdn");
+        crate::settings::set("AETHER_PSIPHON_MODE", "cdn");
         assert_eq!(shape(), Shape::Cdn);
         for name in chained_protocols(Shape::Cdn) {
             assert!(name.starts_with("FRONTED-MEEK-CDN"));
             assert!(!name.contains("QUIC"));
         }
-        std::env::remove_var("AETHER_PSIPHON_MODE");
+        crate::settings::remove("AETHER_PSIPHON_MODE");
 
         clear();
     }
@@ -1379,7 +1641,7 @@ mod tests {
         assert!(!map.contains_key("FrontedMeekCDNScanSpec"));
 
         // Sets named: those lists alone.
-        std::env::set_var("AETHER_PSIPHON_CDN_SETS", "cloudflare, fastly");
+        crate::settings::set("AETHER_PSIPHON_CDN_SETS", "cloudflare, fastly");
         let mut map = serde_json::Map::new();
         put_cdn_fronting(&mut map);
         assert_eq!(map["FrontedMeekCDNScanUseBuiltInSpec"], true);
@@ -1390,7 +1652,7 @@ mod tests {
         assert!(!map.contains_key("FrontedMeekCDNScanSpec"));
 
         // Addresses of one's own beside the named sets: both are scanned, one's own first.
-        std::env::set_var("AETHER_PSIPHON_CDN_IPS", "203.0.113.7");
+        crate::settings::set("AETHER_PSIPHON_CDN_IPS", "203.0.113.7");
         let mut map = serde_json::Map::new();
         put_cdn_fronting(&mut map);
         assert_eq!(
@@ -1404,7 +1666,7 @@ mod tests {
         );
 
         // Addresses alone: no built-in list at all, as before.
-        std::env::remove_var("AETHER_PSIPHON_CDN_SETS");
+        crate::settings::remove("AETHER_PSIPHON_CDN_SETS");
         let mut map = serde_json::Map::new();
         put_cdn_fronting(&mut map);
         assert!(map.contains_key("FrontedMeekCDNScanSpec"));
@@ -1454,12 +1716,12 @@ mod tests {
         let _held = hold();
 
         clear();
-        std::env::set_var("AETHER_PSIPHON_INTERFACE", "eth0");
+        crate::settings::set("AETHER_PSIPHON_INTERFACE", "eth0");
         assert_eq!(
             listen_interface("127.0.0.1:1821".parse().expect("an address")).as_deref(),
             Some("eth0")
         );
-        std::env::remove_var("AETHER_PSIPHON_INTERFACE");
+        crate::settings::remove("AETHER_PSIPHON_INTERFACE");
 
         clear();
     }
@@ -1471,7 +1733,7 @@ mod tests {
         clear();
         // Another interface is asked for both ways: by name, and in a config of the user's own,
         // where Psiphon reads a key whatever its case.
-        std::env::set_var("AETHER_PSIPHON_INTERFACE", "eth0");
+        crate::settings::set("AETHER_PSIPHON_INTERFACE", "eth0");
         let dir = std::env::temp_dir();
         let path = dir.join(format!("aether-psi-behind-{}.json", std::process::id()));
         std::fs::write(
@@ -1479,7 +1741,7 @@ mod tests {
             r#"{"ListenInterface": "wlan0", "listenInterface": "any"}"#,
         )
         .expect("write");
-        std::env::set_var("AETHER_PSIPHON_CONFIG", &path);
+        crate::settings::set("AETHER_PSIPHON_CONFIG", path.to_string_lossy());
 
         let text = build_config(
             &dir,
@@ -1515,10 +1777,50 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid json");
         assert_eq!(parsed["ListenInterface"], "eth0");
 
-        std::env::remove_var("AETHER_PSIPHON_CONFIG");
+        crate::settings::remove("AETHER_PSIPHON_CONFIG");
         let _ = std::fs::remove_file(&path);
 
         clear();
+    }
+
+    #[test]
+    fn early_exit_detail_surfaces_stderr_lines_and_handles_empty() {
+        assert_eq!(format_early_exit_detail(None, &[]), "");
+
+        let mut output = EarlyOutput::default();
+        output.note(
+            r#"error: "/data/data/com.termux/files/usr/bin/pt/psiphon-tunnel-core" has unexpected e_type: 2"#,
+        );
+        let detail = format_early_exit_detail(None, &output.lines());
+        assert!(detail.contains("unexpected e_type: 2"), "{detail}");
+        let err = PsiphonError::StoppedBeforeReady { detail };
+        assert!(
+            err.to_string()
+                .starts_with("psiphon stopped before it was ready: "),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_go_panic_keeps_its_first_line_and_the_last() {
+        let mut output = EarlyOutput::default();
+        for line in [
+            "panic: psiphon-tls: ConnectionState layout mismatch",
+            "",
+            "goroutine 1 [running]:",
+            "github.com/Psiphon-Labs/psiphon-tls.init.0()",
+            "\t/src/unsafe.go:44 +0x1d",
+        ] {
+            output.note(line);
+        }
+        assert_eq!(
+            output.lines(),
+            vec![
+                "panic: psiphon-tls: ConnectionState layout mismatch",
+                "goroutine 1 [running]:",
+                "/src/unsafe.go:44 +0x1d",
+            ]
+        );
     }
 
     #[test]

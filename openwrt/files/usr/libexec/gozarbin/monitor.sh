@@ -102,7 +102,9 @@ reconcile() {
 # does not turn into a download loop. geo-update.sh reloads the service itself.
 rule_sets_missing() {
 	local geo=/etc/gozarbin/geo
-	have() { [ -s "$geo/$1.srs" ] || [ -s "$geo/$1.json" ]; }
+	have() {
+		[ ! -e "$geo/.$1.refresh" ] && { [ -s "$geo/$1.srs" ] || [ -s "$geo/$1.json" ]; }
+	}
 	if [ "$(uci -q get gozarbin.main.geo_enabled)" != 0 ]; then
 		have geoip-ir && have geosite-ir || return 0
 	fi
@@ -120,7 +122,7 @@ fetch_rule_sets() {
 	last=$(cat "$stamp" 2>/dev/null)
 	[ -n "$last" ] && [ $((now - last)) -lt 3600 ] && return 0
 	echo "$now" > "$stamp"
-	logger -t gozarbin "rule sets are missing; downloading them"
+	logger -t gozarbin "rule sets need an update; downloading them"
 	# Detached: the reload at the end of it restarts this very loop.
 	setsid /usr/libexec/gozarbin/geo-update.sh >/dev/null 2>&1 &
 }

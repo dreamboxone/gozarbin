@@ -10,6 +10,18 @@ set_default() {
 	uci set "gozarbin.main.$1=$2"
 }
 
+# Keep cached rules on upgrade until the new source downloads successfully.
+migrate_geo_source() {
+	local option="$1" old="$2" new="$3" file="$4"
+	if [ "$(uci -q get "gozarbin.main.$option")" = "$old" ]; then
+		uci set "gozarbin.main.$option=$new"
+		touch "/etc/gozarbin/geo/.$file.refresh"
+	else
+		set_default "$option" "$new"
+	fi
+}
+
+mkdir -p /etc/gozarbin/geo
 if [ -n "$(uci -q get gozarbin.main)" ]; then
 	# 0x0a37 shipped before it was known that Passwall2 captures every packet
 	# the router sends unless the mark's low byte is 0xff. A tunnel under that
@@ -63,13 +75,14 @@ if [ -n "$(uci -q get gozarbin.main)" ]; then
 	set_default unblock 0
 	set_default unblock_port 1823
 	set_default unblock_tor_port 1824
-	set_default geoip_url 'https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geoip-ir.srs'
-	set_default geosite_url 'https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geosite-ir.srs'
-	set_default geosite_ads_url 'https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geosite-category-ads-all.srs'
+	old_rules=https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set
+	new_rules=https://raw.githubusercontent.com/FDeghy/Iran-v2ray-rules/release/srs
+	migrate_geo_source geoip_url "$old_rules/geoip-ir.srs" "$new_rules/ir.srs" geoip-ir
+	migrate_geo_source geosite_url "$old_rules/geosite-ir.srs" "$new_rules/geosite-ir.srs" geosite-ir
+	migrate_geo_source geosite_ads_url "$old_rules/geosite-category-ads-all.srs" "$new_rules/geosite-category-ads-all.srs" geosite-ads
 	set_default block_ads 0
 	uci commit gozarbin
 fi
 
-mkdir -p /etc/gozarbin/geo
 /etc/init.d/gozarbin enable
 exit 0

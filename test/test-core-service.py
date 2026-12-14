@@ -71,7 +71,7 @@ procd_append_param() {{ {capture} "$@"; }}
     init = base / 'init.sh'
     init.write_text(source + '\nstop_psiphon() { :; }\nstart_service\n')
 
-    def run(protocol, tor='off', modern=True):
+    def run(protocol, tor='off', modern=True, **settings):
         log = base / 'calls.jsonl'
         log.write_text('')
         value = 'example.com; $(touch should-not-exist)'
@@ -79,6 +79,7 @@ procd_append_param() {{ {capture} "$@"; }}
                       masque_transport='h2', enroll_address='1.1.1.1', peer='1.1.1.1:443',
                       outer_peer='162.159.199.1:443', inner_peer='162.159.193.1:2408',
                       core_masque_sni=value, core_tls13_ciphers='TLS_AES_128_GCM_SHA256')
+        config.update(settings)
         env = dict(os.environ, PATH=str(lib) + ':' + os.environ['PATH'],
                    TEST_CONFIG=json.dumps(config), TEST_LOG=str(log),
                    CORE_HELP='--api-address' if modern else '--enroll-address')
@@ -93,7 +94,7 @@ procd_append_param() {{ {capture} "$@"; }}
         assert 'AETHER_MASQUE_SNI=' + value in exported
         assert 'AETHER_TLS13_CIPHERS=TLS_AES_128_GCM_SHA256' in exported
         assert not (base / 'should-not-exist').exists()
-        assert '--h2' in command
+        assert '--' + config['masque_transport'] in command
         assert ('--api-address' if modern else '--enroll-address') in command
         if protocol == 'gool': assert '--gool-classic' in command and '--wiw-outer' in command and '--wiw-inner' in command
         elif protocol == 'mim': assert '--mim-outer' in command and '--mim-inner' in command
@@ -106,9 +107,19 @@ procd_append_param() {{ {capture} "$@"; }}
         elif tor == 'only': assert '--tor-only' in command
         elif tor == 'reverse': assert '--tor-reverse' in command
         print('PASS:', protocol, tor, 'modern' if modern else 'legacy', 'arguments and literal advanced settings')
+        return command, exported
 
     for protocol in ['masque', 'wg', 'gool', 'mim', 'gool_masque']:
         run(protocol)
     for tor in ['chain', 'reverse', 'only']:
         run('masque', tor)
     run('masque', modern=False)
+    command, exported = run('gool_masque', masque_transport='h3', core_handshake_via='DE',
+                            core_nat64='NL,GB', core_opener='stun', core_insecure='1',
+                            core_native_lib_dir='/native lib', socks_address='::1')
+    assert '--psiphon-only' not in command and '--psiphon-reverse' not in command
+    assert command[command.index('--psiphon-bin') + 1] == str(lib / 'psiphon')
+    assert command[command.index('--psiphon-dir') + 1] == str(base / 'run/psiphon')
+    assert command[command.index('--bind') + 1] == '[::1]:1819'
+    assert {'AETHER_HANDSHAKE_VIA=DE', 'AETHER_NAT64=NL,GB', 'AETHER_OPENER=stun',
+            'AETHER_INSECURE=1', 'AETHER_NATIVE_LIB_DIR=/native lib'} <= set(exported)

@@ -15,10 +15,10 @@ mkdir -p "$geo_dir"
 
 # The defaults live here as well as in /etc/config/gozarbin, so a config that was
 # hand-edited or trimmed still has somewhere to fetch from.
-rules=https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set
+rules=https://raw.githubusercontent.com/FDeghy/Iran-v2ray-rules/release/srs
 
 config_load gozarbin
-config_get geoip_url main geoip_url "$rules/geoip-ir.srs"
+config_get geoip_url main geoip_url "$rules/ir.srs"
 config_get geosite_url main geosite_url "$rules/geosite-ir.srs"
 config_get ads_url main geosite_ads_url "$rules/geosite-category-ads-all.srs"
 config_get_bool block_ads main block_ads 0
@@ -48,6 +48,7 @@ download_set() {
 	case "$ext" in srs) rm -f "$geo_dir/$name.json" ;; json) rm -f "$geo_dir/$name.srs" ;; esac
 	date +%s > "$geo_dir/.$name.updated.$$"
 	mv "$geo_dir/.$name.updated.$$" "$geo_dir/.$name.updated"
+	rm -f "$geo_dir/.$name.refresh"
 	changed=1
 	echo "updated $name.$ext ($(wc -c < "$geo_dir/$name.$ext") bytes)"
 }

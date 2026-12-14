@@ -78,7 +78,7 @@ start_service() {
 	local unblock unblock_port unblock_tor_port
 	local tor tor_reverse tor_port tor_bind tor_scan_fallback tor_scan_env
 	local masque_transport outer_peer inner_peer peer core_binary core_pt core_help option_env option_key option_value
-	local psiphon psiphon_region psiphon_mode psiphon_port core_bind psiphon_bind http_flag
+	local psiphon psiphon_region psiphon_mode psiphon_port psiphon_bin handshake_via core_bind psiphon_bind http_flag
 	config_load gozarbin
 	# Before the enabled check, so a disabled service can never leave the
 	# network's DNS pointed at it. Nothing happens unless there is a file to
@@ -97,6 +97,10 @@ start_service() {
 	# The mode alone decides: transparent unless it is SOCKS5-only, below.
 	transparent=1
 	config_get socks_address main socks_address 127.0.0.1
+	case "$socks_address" in
+		\[*\]) ;;
+		*:*) socks_address="[$socks_address]" ;;
+	esac
 	config_get socks_port main socks_port 1819
 	config_get http_port main http_port 0
 	config_get mark main mark 0x0aff
@@ -113,6 +117,7 @@ start_service() {
 	config_get psiphon main psiphon reverse
 	config_get psiphon_region main psiphon_region ''
 	config_get psiphon_mode main psiphon_mode auto
+	config_get handshake_via main core_handshake_via ''
 	config_get psiphon_port main psiphon_port 1825
 	config_get scan main scan balanced
 	config_get ip_mode main ip_mode v4
@@ -282,12 +287,16 @@ start_service() {
 			reverse) procd_append_param command --psiphon-reverse --psiphon-bind "$psiphon_bind" ;;
 			only) procd_append_param command --psiphon-only ;;
 		esac
-		procd_append_param command --psiphon-mode "$psiphon_mode" --psiphon-bin "$psiphon_bin"
-		# Psiphon's data store is rewritten as it runs; RAM spares the flash.
-		config_get option_value main core_psiphon_dir /var/run/gozarbin/psiphon
-		procd_append_param command --psiphon-dir "$option_value"
 		[ -n "$psiphon_region" ] && procd_append_param command --psiphon-region "$psiphon_region"
 	fi
+	# A country-code handshake helper uses Psiphon even in WARP-only mode.
+	case "$psiphon:$handshake_via" in
+		off:[A-Za-z][A-Za-z]|chain:*|reverse:*|only:*)
+			procd_append_param command --psiphon-mode "$psiphon_mode" --psiphon-bin "$psiphon_bin"
+			config_get option_value main core_psiphon_dir /var/run/gozarbin/psiphon
+			procd_append_param command --psiphon-dir "$option_value"
+			;;
+	esac
 	[ "$quick" = 1 ] && procd_append_param command --quick-reconnect
 	[ "$http_port" -gt 0 ] 2>/dev/null && procd_append_param command "$http_flag" "${socks_address}:${http_port}"
 	procd_set_param env HOME=/etc/gozarbin AETHER_TOR_PT_DIR="$core_pt" $tor_scan_env

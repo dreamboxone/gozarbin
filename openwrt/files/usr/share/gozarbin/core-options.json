@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "upstream": "2.4.0",
+  "upstream": "2.5.0",
   "options": [
     {
       "env": "AETHER_UPSTREAM",
@@ -18,6 +18,42 @@
         "fa": "خاموش",
         "en": "Disabled"
       }
+    },
+    {
+      "env": "AETHER_HANDSHAKE_VIA",
+      "key": "core_handshake_via",
+      "label": {
+        "fa": "واسط دست‌دهی HTTP/3",
+        "en": "HTTP/3 handshake helper"
+      },
+      "type": "text",
+      "help": {
+        "fa": "کد کشور سایفون مثل DE یا نشانی پراکسی SOCKS5 یا HTTP را وارد کنید. پس از دست‌دهی، ارتباط با همان خروجی روی خط خود روتر ادامه پیدا می‌کند. در تنظیمات پایه HTTP/3 و IPv4 را انتخاب کنید. این گزینه برای MASQUE، WireGuard داخل MASQUE و MIM است و با تور یا سایفون به‌عنوان حامل تونل سازگار نیست.",
+        "en": "Enter a Psiphon country code such as DE, or a SOCKS5 or HTTP proxy URL. After the handshake, traffic uses the router connection while keeping the exit. Select HTTP/3 and IPv4. Works with MASQUE, WireGuard inside MASQUE and MIM. Disable Tor or Psiphon as the tunnel carrier. A proxy helper also requires an empty upstream proxy setting."
+      },
+      "default_hint": {
+        "fa": "خاموش",
+        "en": "Disabled"
+      },
+      "secret": true
+    },
+    {
+      "env": "AETHER_NAT64",
+      "key": "core_nat64",
+      "label": {
+        "fa": "‏NAT64 برای WireGuard داخل MASQUE",
+        "en": "NAT64 for WireGuard inside MASQUE"
+      },
+      "type": "text",
+      "help": {
+        "fa": "برای انتخاب خودکار بنویسید auto. می‌توانید کد کشورها (NL، GB، FI، US) یا پیشوندهای IPv6 با طول /96 را با ویرگول جدا کنید. off یعنی اتصال مستقیم پرش داخلی.",
+        "en": "Use auto, comma-separated countries (NL, GB, FI, US) or IPv6 /96 prefixes. Use off to dial the inner hop directly."
+      },
+      "default_hint": {
+        "fa": "خودکار",
+        "en": "Automatic"
+      },
+      "default_value": "auto"
     },
     {
       "env": "AETHER_STATS",
@@ -341,6 +377,23 @@
       }
     },
     {
+      "env": "AETHER_NATIVE_LIB_DIR",
+      "key": "core_native_lib_dir",
+      "label": {
+        "fa": "پوشهٔ کتابخانه‌های بومی حامل‌ها",
+        "en": "Carrier native library directory"
+      },
+      "type": "text",
+      "help": {
+        "fa": "مسیر اختیاری کتابخانه‌های بومی اندروید برای پیدا کردن فایل‌های اجرایی سایفون و lyrebird. در نصب معمول OpenWrt خالی بگذارید.",
+        "en": "Optional Android nativeLibraryDir for locating Psiphon and lyrebird binaries. Leave blank for a standard OpenWrt installation."
+      },
+      "default_hint": {
+        "fa": "خالی",
+        "en": "Unset"
+      }
+    },
+    {
       "env": "AETHER_PSIPHON_SERVER_ENTRIES",
       "key": "core_psiphon_server_entries",
       "label": {
@@ -574,6 +627,30 @@
       "default_value": "1"
     },
     {
+      "env": "AETHER_OPENER",
+      "key": "core_opener",
+      "label": {
+        "fa": "بستهٔ آغازین HTTP/3",
+        "en": "HTTP/3 opener"
+      },
+      "type": "choice",
+      "help": {
+        "fa": "در حالت خودکار، هسته پیش از دست‌دهی STUN و QUIC v2 را امتحان می‌کند. می‌توانید فقط STUN، فقط QUIC v2 یا بدون بستهٔ آغازین را انتخاب کنید.",
+        "en": "Automatically try STUN and QUIC v2 before the HTTP/3 handshake, choose one of the two, or disable the opener."
+      },
+      "default_hint": {
+        "fa": "خودکار",
+        "en": "Automatic"
+      },
+      "choices": [
+        "auto",
+        "stun",
+        "quic-v2",
+        "off"
+      ],
+      "default_value": "auto"
+    },
+    {
       "env": "AETHER_MASQUE_H2_PEER",
       "key": "core_masque_h2_peer",
       "label": {
@@ -797,14 +874,32 @@
       },
       "type": "text",
       "help": {
-        "fa": "نام سرور در ClientHello اتصال MASQUE. این گزینه نام HTTP مقصد را تغییر نمی دهد؛ با ECH درون ClientHello رمزگذاری شده قرار می گیرد.",
-        "en": "MASQUE TLS server name. Does not change the HTTP authority; with ECH it is inside the encrypted ClientHello."
+        "fa": "یک نام یا فهرستی از نام‌ها را با ویرگول وارد کنید. auto از چند نام Cloudflare استفاده می‌کند و ابتدا www.cloudflare.com را امتحان می‌کند.",
+        "en": "Enter a single name or a comma-separated list. Auto uses Cloudflare names and tries www.cloudflare.com first. The HTTP authority is unchanged."
       },
       "default_hint": {
-        "fa": "www.cloudflare.com",
-        "en": "www.cloudflare.com"
+        "fa": "خودکار",
+        "en": "Automatic"
       },
-      "default_value": "www.cloudflare.com"
+      "default_value": "auto"
+    },
+    {
+      "env": "AETHER_INSECURE",
+      "key": "core_insecure",
+      "label": {
+        "fa": "صرف‌نظر از اعتبارسنجی گواهی",
+        "en": "Skip certificate verification"
+      },
+      "type": "boolean",
+      "help": {
+        "fa": "اعتبارسنجی مبتنی بر گواهی‌های ریشه را برای ورود Zero Trust، دریافت پل تور، API وارپ و DoH غیرفعال می‌کند. بررسی گواهی پین‌شدهٔ درگاه MASQUE فعال می‌ماند.",
+        "en": "Skip root certificate checks for Zero Trust login, Tor bridge downloads, the WARP API and DoH. MASQUE gateway certificate pinning stays enabled."
+      },
+      "default_hint": {
+        "fa": "خاموش",
+        "en": "Off"
+      },
+      "default_value": "0"
     },
     {
       "env": "AETHER_ECH",
