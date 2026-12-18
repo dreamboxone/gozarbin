@@ -105,16 +105,25 @@ asset_name() {
 	local arch
 	arch=${GOZARBIN_CORE_ARCH:-$(uname -m)}
 	if [ "$PROVIDER" = singbox ]; then
+		# Prefer the OpenWrt userspace ABI over the kernel architecture.
+		if [ -z "${GOZARBIN_CORE_ARCH:-}" ]; then
+			local package_arch
+			package_arch=$(sed -n "s/^DISTRIB_ARCH='\(.*\)'$/\1/p" /etc/openwrt_release 2>/dev/null | head -n 1)
+			[ -z "$package_arch" ] || arch=$package_arch
+		fi
 		case "$arch" in
 			armv7*|arm_cortex-a[5789]*|arm_cortex-a1*) arch=armv7 ;;
 			armv6*|arm_arm1176*) arch=armv6 ;;
 			armv5*|arm_*) arch=armv5 ;;
 			aarch64*|arm64) arch=arm64 ;;
 			x86_64|amd64) arch=amd64 ;;
-			i?86) arch=386 ;;
+			i?86*) arch=386 ;;
+			mips64el*|mips64le*) arch=mips64le-softfloat ;;
+			mips64*) arch=mips64-softfloat ;;
 			mipsel*|mipsle) arch=mipsle-softfloat ;;
 			mips*) arch=mips-softfloat ;;
 			riscv64*) arch=riscv64 ;;
+			loongarch64*|loong64*) arch=loong64 ;;
 			*) return 1 ;;
 		esac
 		echo "sing-box-${latest:-}-linux-$arch.tar.gz"; return
@@ -125,6 +134,22 @@ asset_name() {
 		x86_64|amd64) echo aether-linux-x86_64-musl.tar.gz ;;
 		*) return 1 ;;
 	esac
+}
+# OpenWrt uses musl. Prefer its explicitly published build, retaining the
+# unsuffixed (historically static) build for releases/ABIs without a musl asset.
+# Never infer a glibc asset or substitute another architecture.
+singbox_asset() {
+	local file=$1 legacy=$2 musl index=0 name fallback=''
+	musl="${legacy%.tar.gz}-musl.tar.gz"
+	while name=$(jsonfilter -i "$file" -e "@.assets[$index].name" 2>/dev/null) && [ -n "$name" ]; do
+		case "$name" in
+			"$musl") printf '%s\n' "$musl"; return 0 ;;
+			"$legacy") fallback=$legacy ;;
+		esac
+		index=$((index + 1))
+	done
+	[ -n "$fallback" ] || return 1
+	printf '%s\n' "$fallback"
 }
 valid_version() { printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; }
 valid_tag() { case "$1" in v*) valid_version "${1#v}" ;; *) return 1 ;; esac; }
@@ -258,11 +283,20 @@ if ! valid_version "${tag#v}"; then
 	if fetch "https://github.com/$REPO/releases" "$work/release.html" 60; then
 		tag=$(grep -o 'https://github.com/[^"<> ]*/releases/tag/v[0-9][0-9A-Za-z.-]*' "$work/release.html" | head -n1 | sed 's|.*/||')
 	fi
+	if [ "$PROVIDER" = singbox ] && valid_tag "$tag"; then
+		# The selected release's actual asset list and digest are mandatory.
+		fetch "https://api.github.com/repos/$REPO/releases/tags/$tag" "$work/release.json" 60 || fail network
+		[ "$(select_release "$work/release.json" || true)" = "$tag" ] || fail network
+	fi
 fi
 latest=${tag#v}
 valid_version "$latest" || fail network
 asset=$(asset_name) || fail architecture
 printf '%s\n' "$latest" > "$RUN/latest"
+if [ "$PROVIDER" = singbox ]; then
+	asset=$(singbox_asset "$work/release.json" "$asset") || fail architecture
+	printf 'Selected sing-box asset: %s\n' "$asset" >&2
+fi
 installed=$(core_version || true)
 if [ "$PROVIDER" = singbox ] || [ "$(origin)" = upstream ] || [ -r /usr/share/gozarbin/aether-upstream-version ]; then
 	if [ "$installed" = "$latest" ] || ! newer "$installed" "$latest"; then
@@ -311,7 +345,18 @@ if [ "$PROVIDER" = singbox ]; then
 	payload="$work/unpacked/${asset%.tar.gz}"
 	[ -f "$payload/sing-box" ] || fail archive
 	chmod 755 "$payload/sing-box"
-	found=$("$payload/sing-box" version 2>/dev/null | sed -n 's/^sing-box version \([^ ]*\).*/\1/p')
+	if output=$("$payload/sing-box" version); then
+		found=$(printf '%s\n' "$output" | sed -n 's/^sing-box version \([^ ]*\).*/\1/p')
+	else
+		rc=$?
+		printf 'sing-box version command failed (exit %s) for %s\n' "$rc" "$asset" >&2
+		printf '%s\n' "$output" >&2
+		fail binary
+	fi
+	if [ "$found" != "$latest" ]; then
+		printf 'Expected sing-box %s, received %s\n' "$latest" "$found" >&2
+		fail version
+	fi
 else
 	[ -f "$payload/aether" ] || fail archive
 	chmod 755 "$payload/aether"

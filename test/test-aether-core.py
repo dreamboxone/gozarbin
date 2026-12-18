@@ -21,12 +21,20 @@ def executable(path, body):
     path.chmod(0o755)
 
 
-def fixture(base, corrupt=False, unsafe=False, running=False, restart_fail=False, provider="aether", prerelease=False, release_version=None):
+def fixture(base, corrupt=False, unsafe=False, running=False, restart_fail=False, provider="aether", prerelease=False, release_version=None,
+            arch='armv7l', asset_arch='armv7', variant='', regular_also=False,
+            execution_fail=False, version_mismatch=False):
     for directory in ['lib', 'bin', 'run', 'core', 'release']:
         (base / directory).mkdir()
     version = release_version or ('1.14.4' if provider == 'singbox' else '2.4.0')
-    asset = f'sing-box-{version}-linux-armv7.tar.gz' if provider == 'singbox' else 'aether-linux-armv7-musl.tar.gz'
-    prefix = f'sing-box-{version}-linux-armv7/' if provider == 'singbox' else ''
+    stem = f'sing-box-{version}-linux-{asset_arch}'
+    asset = (stem + variant + '.tar.gz') if provider == 'singbox' else 'aether-linux-armv7-musl.tar.gz'
+    prefix = asset.removesuffix('.tar.gz') + '/' if provider == 'singbox' else ''
+    (base / 'release/asset').write_text(asset)
+    binary = ('#!/bin/sh\necho "' + ('sing-box version ' if provider == 'singbox' else 'aether ') +
+              ('0.0.0' if version_mismatch else version) + '"\n').encode()
+    if execution_fail:
+        binary = b'#!/bin/sh\necho "missing loader" >&2\nexit 127\n'
     (base / 'lib/releases.sh').write_text((ROOT / 'openwrt/files/usr/libexec/gozarbin/releases.sh').read_text())
     executable(base / 'bundled', '#!/bin/sh\necho "' + ('sing-box version 1.13.0' if provider == 'singbox' else 'aether 2.3.0') + '"\n')
     executable(base / 'service', '''#!/bin/sh
@@ -56,7 +64,10 @@ else:
  case "$1" in
   */releases/latest|*/releases?per_page=20) cp "$FIXTURE/release/release.json" "$2" ;;
   */SHA256SUMS.txt) cp "$FIXTURE/release/SHA256SUMS.txt" "$2" ;;
-  *.tar.gz) cp "$FIXTURE/release/archive.tar.gz" "$2" ;;
+  *.tar.gz)
+   printf '%s\\n' "${1##*/}" >> "$FIXTURE/downloads"
+   [ "${1##*/}" = "$(cat "$FIXTURE/release/asset")" ] || return 1
+   cp "$FIXTURE/release/archive.tar.gz" "$2" ;;
   *) return 1 ;;
  esac
 }
@@ -64,7 +75,7 @@ else:
     archive = base / 'release/archive.tar.gz'
     with tarfile.open(archive, 'w:gz') as tar:
         for name, data in [
-            ('sing-box' if provider == 'singbox' else 'aether', ('#!/bin/sh\necho "' + ('sing-box version ' if provider == 'singbox' else 'aether ') + version + '"\n').encode()),
+            ('sing-box' if provider == 'singbox' else 'aether', binary),
             ('LICENSES/NOTICE', b'required notices'),
             ('pt/psiphon-tunnel-core', b'#!/bin/sh\nexit 0\n'),
         ] + ([('../escape', b'unsafe')] if unsafe else []):
@@ -76,17 +87,19 @@ else:
     (base / 'release/SHA256SUMS.txt').write_text(checksum + '  ' + asset + '\n')
     release = {'tag_name': 'v' + version, 'prerelease': prerelease, 'draft': False, 'assets': [
         {'name': asset, 'size': archive.stat().st_size, 'digest': 'sha256:' + checksum}]}
+    if regular_also:
+        release['assets'].insert(0, {'name': stem + '.tar.gz', 'size': 1, 'digest': 'sha256:' + 'f' * 64})
     if prerelease:
         release = [{'tag_name': 'v99.0.0', 'draft': True}, release, {'tag_name': 'v1.0.0', 'prerelease': False}]
     (base / 'release/release.json').write_text(json.dumps(release))
     return {**os.environ, 'PATH': str(base / 'bin') + ':' + os.environ['PATH'],
             'FIXTURE': str(base), 'GOZARBIN_LIB': str(base / 'lib'),
             'GOZARBIN_CORE_ROOT': str(base / 'core'), 'GOZARBIN_CORE_RUN': str(base / 'run'),
-            'GOZARBIN_CORE_ARCH': 'armv7l', 'GOZARBIN_CORE_PROVIDER': provider, 'GOZARBIN_BUNDLED_CORE': str(base / 'bundled'),
+            'GOZARBIN_CORE_ARCH': arch, 'GOZARBIN_CORE_PROVIDER': provider, 'GOZARBIN_BUNDLED_CORE': str(base / 'bundled'),
             'GOZARBIN_CORE_SERVICE': str(base / 'service'), 'GOZARBIN_CORE_SCHEMA': str(SCHEMA)}
 
 
-def run_case(name, *, action='worker-install', expected='done', **options):
+def run_case(name, *, action='worker-install', expected='done', expected_detail=None, expected_log=None, **options):
     with tempfile.TemporaryDirectory(prefix='gozarbin-core-') as directory:
         base = Path(directory)
         env = fixture(base, **options)
@@ -95,6 +108,14 @@ def run_case(name, *, action='worker-install', expected='done', **options):
         if options.get('prerelease'):
             assert state['prerelease'] is True
         assert state['state'] == expected, (name, state, result.stderr, result.stdout)
+        if expected_detail is not None:
+            assert state['detail'] == expected_detail, (name, state)
+        if expected_log is not None:
+            assert expected_log in result.stderr, (name, result.stderr)
+        if (base / 'downloads').exists():
+            assert (base / 'downloads').read_text().splitlines() == [(base / 'release/asset').read_text()], name
+        if expected_detail == 'architecture':
+            assert not (base / 'downloads').exists(), name
         assert (result.returncode == 0) == (expected != 'error'), (name, result.stderr)
         installed = base / ('core/current/sing-box' if options.get('provider') == 'singbox' else 'core/current/gozarbin')
         if name.endswith('verified install'):
@@ -116,6 +137,29 @@ run_case('release check does not install', action='worker-check', expected='avai
 run_case('verified install')
 run_case('sing-box verified install', provider='singbox')
 run_case('sing-box digest mismatch rejected', provider='singbox', corrupt=True, expected='error')
+run_case('OpenWrt One musl preferred over ordinary arm64 verified install',
+         provider='singbox', arch='aarch64_cortex-a53', asset_arch='arm64', variant='-musl',
+         regular_also=True, prerelease=True, release_version='1.15.0-beta.1')
+for arch, asset_arch, variant in [
+        ('aarch64', 'arm64', '-musl'), ('x86_64', 'amd64', '-musl'),
+        ('arm_cortex-a7_neon-vfpv4', 'armv7', '-musl'), ('i386_pentium4', '386', '-musl'),
+        ('mipsel_24kc', 'mipsle-softfloat', '-musl'), ('mips_24kc', 'mips-softfloat', ''),
+        ('arm_arm1176jzf-s_vfp', 'armv6', ''), ('arm_fa526', 'armv5', ''),
+        ('mips64el', 'mips64le-softfloat', ''), ('mips64', 'mips64-softfloat', ''),
+        ('riscv64', 'riscv64', '-musl'), ('loongarch64', 'loong64', '-musl')]:
+    run_case(arch + ' sing-box verified install', provider='singbox', arch=arch,
+             asset_arch=asset_arch, variant=variant, regular_also=bool(variant))
+run_case('older ARM64 unsuffixed archive verified install',
+         provider='singbox', arch='aarch64', asset_arch='arm64')
+run_case('glibc-only release is unavailable', action='worker-check', provider='singbox',
+         arch='aarch64', asset_arch='arm64', variant='-glibc', expected='error', expected_detail='architecture')
+run_case('musl checksum failure does not fall back', provider='singbox',
+         arch='aarch64', asset_arch='arm64', variant='-musl', regular_also=True,
+         corrupt=True, expected='error', expected_detail='checksum')
+run_case('sing-box execution failure reports actual error', provider='singbox',
+         execution_fail=True, expected='error', expected_detail='binary', expected_log='missing loader')
+run_case('sing-box version mismatch is distinct', provider='singbox', version_mismatch=True,
+         expected='error', expected_detail='version', expected_log='Expected sing-box 1.14.4, received 0.0.0')
 run_case('corrupt download rejected', corrupt=True, expected='error')
 run_case('unsafe archive rejected', unsafe=True, expected='error')
 run_case('restart failure restores bundled core', running=True, restart_fail=True, expected='error')
