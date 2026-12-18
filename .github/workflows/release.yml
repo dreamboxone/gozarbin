@@ -738,6 +738,11 @@ jobs:
           body: |
             ## Gozarbin for OpenWrt
 
+            ### 5.9.27r1
+
+            - Fix sing-box installation on OpenWrt by preferring the published musl archive for the router's architecture, including OpenWrt One.
+            - Retain SHA-256 and archive validation, compatibility with older releases, and rollback. Log execution failures and distinguish version mismatches.
+
             ### 5.9.23r1
 
             - Bundle Aether 2.5.0, including HTTP/3 handshake handoff, NAT64 for WireGuard over MASQUE, configurable HTTP/3 openers, and multiple MASQUE server names.
