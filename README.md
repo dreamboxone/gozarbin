@@ -2,6 +2,12 @@
 
 # گذربین — پراکسی و تفکیک ترافیک برای OpenWrt
 
+[![GitHub Downloads](https://img.shields.io/github/downloads/dreamboxone/gozarbin/total?label=Downloads&color=2ea44f)](https://github.com/dreamboxone/gozarbin/releases)
+[![Latest release](https://img.shields.io/github/v/release/dreamboxone/gozarbin?label=Release)](https://github.com/dreamboxone/gozarbin/releases/latest)
+
+شمارندهٔ دانلود، مجموع دریافت فایل‌های انتشار GitHub (شامل فایل‌های جانبی و بسته‌های دسکتاپ) است؛ تعداد کاربران یا نصب‌های منحصربه‌فرد نیست.
+
+
 > **گذربین نسخه‌ای تغییر‌یافته از [Aether](https://github.com/CluvexStudio/Aether) است.**
 > هستهٔ تونل کار CluvexStudio است و تحت AGPL-3.0 منتشر شده.
 > این مخزن آن را در سال ۲۰۲۶ تغییر داده و برایش بسته‌بندی OpenWrt، سرویس، قواعد فایروال،
@@ -146,6 +152,28 @@ gozarbinctl singbox --origin    # own | system | passwall | none
 ---
 
 ## نصب سریع
+
+### نصب آنلاین (OpenWrt 24.10 و 25.12)
+
+در SSH روتر با کاربر root دستور زیر را اجرا کنید. اسکریپت آخرین انتشار پایدار، سری OpenWrt و معماری بسته را خودکار تشخیص می‌دهد و قبل از نصب، امضای انتشار و SHA-256 بسته را بررسی می‌کند.
+
+</div>
+
+```sh
+(
+  set -e
+  installer="$(mktemp /tmp/gozarbin-install.XXXXXX)"
+  trap 'rm -f "$installer"' EXIT
+  wget -O "$installer" https://raw.githubusercontent.com/dreamboxone/gozarbin/main/scripts/install-openwrt.sh
+  sh "$installer"
+)
+```
+
+<div dir="rtl">
+
+برای نصب آنلاین، دسترسی HTTPS به GitHub، گواهی‌های معتبر و فیدهای فعال OpenWrt لازم است. معماری روتر باید در انتشار پشتیبانی شده باشد و فضای کافی برای دریافت بسته و نصب آن وجود داشته باشد. [سورس نصب‌کننده](scripts/install-openwrt.sh) قابل بررسی است. اگر گذربین از قبل نصب است، برای ارتقا از صفحهٔ به‌روزرسانی خود برنامه استفاده کنید.
+
+### نصب دستی
 
 ۱. فایل `gozarbin-openwrt-<نسخه OpenWrt>-<معماری>.apk` یا فایل `.ipk` متناسب با روتر را از [آخرین انتشار](https://github.com/dreamboxone/gozarbin/releases/latest) دانلود کنید و در `/tmp` روتر قرار دهید. فایل Source code یا بستهٔ انتشار قدیمی را انتخاب نکنید. هر فایل APK یا IPK شامل برنامه و رابط LuCI همان نسخه است.
 
