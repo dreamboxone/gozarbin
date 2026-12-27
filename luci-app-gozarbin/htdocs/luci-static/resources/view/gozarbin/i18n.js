@@ -8,6 +8,9 @@ var language = 'fa';
 try { language = window.localStorage.getItem('gozarbin-language') || 'fa'; } catch (e) {}
 if (['fa', 'en', 'ru', 'zh'].indexOf(language) < 0) language = 'fa';
 var messages = {
+"پروفایل آمادهٔ اتر":["Aether preset", "Профиль Aether", "Aether 预设"],
+"حفظ تنظیمات فعلی":["Keep current settings", "Сохранить текущие настройки", "保留当前设置"],
+"پروفایل با ذخیره اعمال می‌شود و تنظیمات اتصال اتر، از جمله مسیرهای تور و سایفون و آدرس‌های دستی را جایگزین می‌کند.":["Saving applies the preset and replaces Aether connection settings, including Tor and Psiphon routes and manual peer addresses.", "При сохранении профиль заменяет настройки подключения Aether, включая маршруты Tor и Psiphon и адреса узлов, заданные вручную.", "保存时会应用预设并替换 Aether 连接设置，包括 Tor 和 Psiphon 路由及手动设置的节点地址。"],
 'امضای انتشار تأیید نشد.':['The release signature could not be verified.','Не удалось проверить подпись выпуска.','无法验证发布签名。'],
 'در حال آماده‌سازی بستهٔ نسخهٔ فعلی برای بازیابی…':['Preparing the current package for recovery…','Подготовка пакета текущей версии для восстановления…','正在准备当前版本的恢复包…'],
 'بستهٔ تأییدشدهٔ نسخهٔ فعلی برای بازیابی در دسترس نیست.':['A verified copy of the current package is unavailable for recovery.','Проверенный пакет текущей версии недоступен для восстановления.','没有可用于恢复的已验证当前版本安装包。'],

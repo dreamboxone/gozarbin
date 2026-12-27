@@ -115,12 +115,27 @@ tag=''
 valid_tag() { printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(r[1-9][0-9]*)?$'; }
 signed_sums() {
 	local release=$1 sums=$2
-	fetch "$BASE/$release/SHA256SUMS.txt" "$sums" 60 &&
-		fetch "$BASE/$release/SHA256SUMS.txt.sig" "$sums.sig" 60 &&
-		{ printf '%s\n' "$release"; cat "$sums"; } |
+	if fetch "$BASE/$release/gozarbin-update.tar.gz" "$sums.tar.gz" 60; then
+		tar -xOzf "$sums.tar.gz" packages > "$sums" || return 1
+		tar -xOzf "$sums.tar.gz" signature > "$sums.sig" || return 1
+	else
+		fetch "$BASE/$release/SHA256SUMS.txt" "$sums" 60 &&
+			fetch "$BASE/$release/SHA256SUMS.txt.sig" "$sums.sig" 60 || return 1
+	fi
+	{ printf '%s\n' "$release"; cat "$sums"; } |
 		openssl dgst -sha256 -verify "$RELEASE_KEY" -signature "$sums.sig" >/dev/null
 }
 asset_name() {
+	local name
+	case "$series:$2" in
+		25.12:apk|24.10:ipk)
+			name="luci_app_gozarbin_${2}_${arch}.$2"
+			if asset_digest "$1" "$name" >/dev/null; then
+				printf '%s\n' "$name"
+				return
+			fi
+			;;
+	esac
 	awk '{print $2}' "$1" | grep -E "^gozarbin-openwrt-${series%.*}[.]${series#*.}[.][0-9]+-${arch}[.]$2$" || true
 }
 asset_digest() {
@@ -301,7 +316,13 @@ if [ "$was_enabled" = 1 ]; then
 	"$SERVICE" restart && wait_for_service 36 "$had_tunnel" || exit 1
 fi
 rollback_pending=0
-"$LIB/delta.sh" seed "$BASE/$tag/$name" "$work/$name" "$expected" "$work/sums" main || true
+case "$name" in
+	luci_app_gozarbin_*)
+		# Keep the verified package for the next update's rollback.
+		"$LIB/delta.sh" seed-package "$BASE/$tag/$name" "$work/$name" "$expected" "$work/sums" main || true
+		;;
+	*) "$LIB/delta.sh" seed "$BASE/$tag/$name" "$work/$name" "$expected" "$work/sums" main || true ;;
+esac
 install_percent=100
 state 'done' "$tag"
 success=1

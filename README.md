@@ -18,13 +18,13 @@
 در همان تراکنش ارتقا باز می‌کند تا بستهٔ یکپارچه جایگزین آن شود. نصب‌کننده‌های
 قدیمی پیش از دریافت این اصلاح ممکن است خطای `unable to select packages`
 بدهند. در OpenWrt 25.12، فایل APK متناسب با معماری روتر را از
-[ریلیز 5.8.21r2](https://github.com/dreamboxone/gozarbin/releases/tag/v5.8.21r2)
+[آخرین انتشار](https://github.com/dreamboxone/gozarbin/releases/latest)
 در `/tmp` دانلود کنید و یک بار دستور زیر را اجرا کنید؛ نام فایل را متناسب با
 معماری خود جایگزین کنید:
 
 ```sh
 cd /tmp
-apk add --allow-untrusted ./gozarbin-openwrt-25.12.5-arm_cortex-a7_neon-vfpv4.apk luci-app-gozarbin
+apk add --allow-untrusted ./luci_app_gozarbin_apk_arm_cortex-a7_neon-vfpv4.apk luci-app-gozarbin
 ```
 
 نام آخر دستور، قفل بستهٔ قدیمی را در همان نصب رفع می‌کند؛ نیازی به حذف جداگانهٔ
@@ -36,14 +36,12 @@ apk add --allow-untrusted ./gozarbin-openwrt-25.12.5-arm_cortex-a7_neon-vfpv4.ap
 در منوی Services نیز به `Gozarbin` اصلاح شده است. آزمون کوتاه روی روتر، عبور
 ترافیک را با هر دو پشته تأیید کرد؛ افزایش سرعت تضمین نمی‌شود.
 
-هسته با Aether `2.4.0` در کامیت بالادست `d58f9d5` همگام شده است؛ شمارهٔ نسخهٔ
-بسته‌های گذربین مستقل می‌ماند. این ارتقا اصلاحات ثبت WARP، شنونده‌های پایدار
-پراکسی، اتصال Psiphon از پشت پراکسی و بررسی گواهی MASQUE برای Zero Trust را دارد.
-سرویس OpenWrt گزینهٔ `enroll_address` ذخیره‌شده را با آرگومان جدید `--api-address`
-به هسته می‌فرستد؛ تنظیمات موجود حفظ می‌شوند.
+هسته با Aether `2.5.0` در کامیت بالادست `88393a6` همگام است. تنظیمات جدید شامل واسط دست‌دهی HTTP/3، بستهٔ آغازین، NAT64 برای WireGuard روی MASQUE و فهرست نام‌های سرور MASQUE هستند. شمارهٔ بستهٔ گذربین از نسخهٔ هسته مستقل است.
+
+اگر به‌روزرسان LuCI هنوز فایل‌های جداگانهٔ قدیمی را انتظار دارد، اولین بسته با نام جدید را از آخرین انتشار دانلود و با روش نصب سریع یک بار دستی نصب کنید.
 
 رابط فارسی برای موبایل و تم Material تنظیم شده است. پیام‌های عملیات زیر دکمه‌ها
-نمایش داده می‌شوند. جزئیات [به‌روزرسانی داخلی تفاضلی](Docs/internal-update.md)
+نمایش داده می‌شوند. جزئیات [به‌روزرسانی داخلی](Docs/internal-update.md)
 و [تطبیق کامل تنظیمات اتر](Docs/aether-compatibility.md) نیز در دسترس است.
 
 از نسخهٔ `5.7.29` شمارهٔ انتشار از تاریخ شمسی تهران گرفته می‌شود:
@@ -90,7 +88,7 @@ apk add --allow-untrusted ./gozarbin-openwrt-25.12.5-arm_cortex-a7_neon-vfpv4.ap
 | ‏`nftables`‏ | نوشتن قواعد فایروال |
 | ‏`ip-full`‏ | قواعد مسیریابی بر اساس fwmark‏ |
 | ‏`ca-bundle` و `libustream-mbedtls`‏ | دانلود امن فهرست‌ها روی HTTPS‏ |
-| ‏`curl`، `jsonfilter`، `ucode` و `ucode-mod-fs`‏ | بررسی انتشار، دریافت تفاضلی و بازسازی بستهٔ به‌روزرسانی |
+| ‏`curl`، `jsonfilter`، `ucode` و `ucode-mod-fs`‏ | بررسی انتشار و دریافت بستهٔ به‌روزرسانی |
 
 اگر روتر بعداً یکی از این بسته‌ها را از دست بدهد (مثلاً بعد از بازیابی نسخهٔ پشتیبان)، صفحهٔ تنظیمات آن را در کارت «پیش‌نیازها» نشان می‌دهد و دکمهٔ **«نصب پیش‌نیازهای جا افتاده»** آن را نصب می‌کند. همین کار از خط فرمان:
 
@@ -147,7 +145,7 @@ gozarbinctl singbox --origin    # own | system | passwall | none
 
 ## نصب سریع
 
-۱. فایل `gozarbin-openwrt-<نسخه OpenWrt>-<معماری>.apk` یا فایل `.ipk` متناسب با روتر را از [آخرین انتشار](https://github.com/dreamboxone/gozarbin/releases/latest) دانلود کنید و در `/tmp` روتر قرار دهید. فایل Source code یا بستهٔ انتشار قدیمی را انتخاب نکنید. هر فایل APK یا IPK شامل برنامه و رابط LuCI همان نسخه است.
+۱. فایل `luci_app_gozarbin_apk_<معماری>.apk` برای OpenWrt 25.12 یا `luci_app_gozarbin_ipk_<معماری>.ipk` برای OpenWrt 24.10 متناسب با روتر را از [آخرین انتشار](https://github.com/dreamboxone/gozarbin/releases/latest) دانلود کنید و در `/tmp` روتر قرار دهید. فایل Source code یا بستهٔ انتشار قدیمی را انتخاب نکنید. هر فایل APK یا IPK شامل برنامه و رابط LuCI همان نسخه است.
 
 در دستورهای زیر نام دقیق فایل دانلودشده را به‌جای مقدار `archive` قرار دهید. دستورها را در یک نشست SSH اجرا کنید؛ بسته‌ها در پوشهٔ داخلی آرشیو هستند.
 
@@ -157,7 +155,7 @@ gozarbinctl singbox --origin    # own | system | passwall | none
 
 ```sh
 cd /tmp
-apk add --allow-untrusted ./gozarbin-openwrt-25.12.5-arm_cortex-a7_neon-vfpv4.apk
+apk add --allow-untrusted ./luci_app_gozarbin_apk_arm_cortex-a7_neon-vfpv4.apk
 ```
 
 <div dir="rtl">
@@ -168,7 +166,7 @@ apk add --allow-untrusted ./gozarbin-openwrt-25.12.5-arm_cortex-a7_neon-vfpv4.ap
 
 ```sh
 cd /tmp
-opkg install ./gozarbin-openwrt-24.10.8-arm_cortex-a7_neon-vfpv4.ipk
+opkg install ./luci_app_gozarbin_ipk_arm_cortex-a7_neon-vfpv4.ipk
 ```
 
 <div dir="rtl">
@@ -303,7 +301,7 @@ gozarbinctl update-geo
 
 <div dir="rtl">
 
-منابع پیش‌فرض:
+منبع پیش‌فرض GeoIP، GeoSite و فهرست تبلیغات پروژهٔ Iran-v2ray-rules است. از FDeghy بابت تهیه و نگهداری این فهرست‌ها سپاسگزاریم. [Iran-v2ray-rules](https://github.com/FDeghy/Iran-v2ray-rules)
 
 | فهرست | نشانی پیش‌فرض |
 | --- | --- |
@@ -312,6 +310,10 @@ gozarbinctl update-geo
 | تبلیغات | ‏`https://raw.githubusercontent.com/FDeghy/Iran-v2ray-rules/release/srs/geosite-category-ads-all.srs`‏ |
 
 هر سه نشانی در صفحهٔ تنظیمات قابل ویرایش‌اند. دریافت اول مستقیم امتحان می‌شود و اگر جواب نداد از داخل تونل. اگر GitHub اصلاً در دسترس نبود، نشانی یک آینه را بگذارید. هم فایل `.srs` (فرمت باینری سینگ‌باکس) و هم `.json` (فرمت متنی) پذیرفته می‌شود؛ تشخیص از روی پسوند نشانی انجام می‌شود و فایل فقط وقتی جایگزین می‌شود که واقعاً یک rule-set معتبر باشد.
+
+### پروفایل‌های آمادهٔ اتر
+
+در «تنظیمات پایه»، از منوی «پروفایل آمادهٔ اتر» یکی از `Aether-2.5-H3`، `Aether-2.5-Gool-NL` یا `Aether-2.5-H2` را انتخاب کنید و «ذخیره و اعمال» را بزنید. انتخاب پروفایل تنظیمات اتصال اتر را برای اتصال مستقیم به WARP تنظیم می‌کند. در پروفایل H2، قطعه‌بندی فعال است و هسته از اثر انگشت TLS پیش‌فرض خود استفاده می‌کند.
 
 ### DNS
 

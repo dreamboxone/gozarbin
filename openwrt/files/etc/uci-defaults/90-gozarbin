@@ -12,13 +12,14 @@ set_default() {
 
 # Keep cached rules on upgrade until the new source downloads successfully.
 migrate_geo_source() {
-	local option="$1" old="$2" new="$3" file="$4"
-	if [ "$(uci -q get "gozarbin.main.$option")" = "$old" ]; then
-		uci set "gozarbin.main.$option=$new"
-		touch "/etc/gozarbin/geo/.$file.refresh"
-	else
-		set_default "$option" "$new"
-	fi
+	local option="$1" old="$2" new="$3" file="$4" current
+	current=$(uci -q get "gozarbin.main.$option")
+	case "$current" in
+		''|"$old")
+			uci set "gozarbin.main.$option=$new"
+			touch "/etc/gozarbin/geo/.$file.refresh"
+			;;
+	esac
 }
 
 mkdir -p /etc/gozarbin/geo

@@ -108,10 +108,16 @@ print(json.dumps(value) if isinstance(value,(dict,list,bool)) else value)
                TEST_VERSION=str(version), TEST_RELEASE=str(release), TEST_INSTALL_LOG=str(base / 'installed'),
                TEST_DELTA_LOG=str(base / 'delta-log'), TEST_RESTART_LOG=str(base / 'restarted'), TEST_PID=str(os.getpid()))
 
-    def run(action, signature=True, backup=True):
+    def run(action, signature=True, backup=True, metadata_archive=False):
         metadata = json.loads((release / 'latest').read_text())
         tag = metadata['tag_name'] if isinstance(metadata, dict) else next(r['tag_name'] for r in metadata if not r['draft'])
         sign(release, tag if signature else 'v0.0.0')
+        if metadata_archive:
+            with tarfile.open(release / 'gozarbin-update.tar.gz', 'w:gz') as tar:
+                tar.add(release / 'SHA256SUMS.txt', arcname='packages')
+                tar.add(release / 'SHA256SUMS.txt.sig', arcname='signature')
+            (release / 'SHA256SUMS.txt.sig').unlink()
+
         previous = version.read_text().strip()
         old_tag = 'v' + previous.replace('-r', 'r')
         old = release / old_tag
@@ -242,19 +248,21 @@ printf '<meta property="og:url" content="https://github.com/dreamboxone/gozarbin
         system.write_text("DISTRIB_RELEASE='" + release_number + "'\nDISTRIB_ARCH='arm_cortex-a7_neon-vfpv4'\n")
         version.write_text('5.7.29-r1\n')
         if (base / 'installed').exists(): (base / 'installed').unlink()
-        filename = 'gozarbin-openwrt-' + release_number + '-arm_cortex-a7_neon-vfpv4.' + extension
+        filename = f'luci_app_gozarbin_{extension}_arm_cortex-a7_neon-vfpv4.{extension}'
         data = b'unified core and LuCI package'
         (release / filename).write_bytes(data)
         (release / 'SHA256SUMS.txt').write_text(hashlib.sha256(data).hexdigest() + '  ' + filename + '\n')
-        result = run('install')
+        assert run('check', signature=False, metadata_archive=True).returncode != 0
+        assert json.loads((runtime / 'state.json').read_text())['detail'] == 'signature'
+        result = run('install', metadata_archive=True)
         assert result.returncode == 0 and state() == 'done', (result.stdout, result.stderr)
         installed = (base / 'installed').read_text()
         assert installed.count('.' + extension) == 1 and 'luci-app-gozarbin' not in installed
-        print('PASS: unified ' + extension.upper() + ' installs as one package and supports delta fetch/seed')
+        print('PASS: unified ' + extension.upper() + ' installs as one package from signed metadata')
 
         version.write_text('5.7.29-r1\n')
         env.update(TEST_ENABLED='1', TEST_HEALTH_FAIL='1')
-        result = run('install')
+        result = run('install', metadata_archive=True)
         assert result.returncode != 0, result.stderr
         assert version.read_text().strip() == '5.7.29-r1'
         snapshot = json.loads((runtime / 'state.json').read_text())
@@ -277,7 +285,7 @@ add)
 esac
 ''')
     version.write_text('5.7.29-r1\n')
-    result = run('install')
+    result = run('install', metadata_archive=True)
     assert result.returncode == 0 and state() == 'done', (result.stdout, result.stderr)
     arguments = (base / 'installed').read_text().splitlines()
     assert arguments[-1] == 'luci-app-gozarbin' and sum(x.endswith('.apk') for x in arguments) == 1

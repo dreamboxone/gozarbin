@@ -123,3 +123,13 @@ procd_append_param() {{ {capture} "$@"; }}
     assert command[command.index('--bind') + 1] == '[::1]:1819'
     assert {'AETHER_HANDSHAKE_VIA=DE', 'AETHER_NAT64=NL,GB', 'AETHER_OPENER=stun',
             'AETHER_INSECURE=1', 'AETHER_NATIVE_LIB_DIR=/native lib'} <= set(exported)
+
+    _, exported = run('masque', quick_reconnect='0', core_masque_no_data_check='0',
+                      core_wg_no_data_check='0', core_wg_no_profile_retry='0')
+    assert 'AETHER_QUICK_RECONNECT=0' in exported
+    assert not any(value.startswith(('AETHER_MASQUE_NO_DATA_CHECK=', 'AETHER_WG_NO_DATA_CHECK=',
+                                     'AETHER_WG_NO_PROFILE_RETRY=')) for value in exported)
+    _, exported = run('masque', core_masque_no_data_check='1', core_wg_no_data_check='1',
+                      core_wg_no_profile_retry='1')
+    assert {'AETHER_MASQUE_NO_DATA_CHECK=1', 'AETHER_WG_NO_DATA_CHECK=1',
+            'AETHER_WG_NO_PROFILE_RETRY=1'} <= set(exported)

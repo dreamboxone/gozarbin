@@ -20,6 +20,41 @@ var GEO_DEFAULTS = {
 	geosite_ads_url: 'https://raw.githubusercontent.com/FDeghy/Iran-v2ray-rules/release/srs/geosite-category-ads-all.srs'
 };
 
+var AETHER_PRESET_DEFAULTS = {
+	ip_mode: 'v4',
+	tls_verify: '1',
+	core_masque_sni: 'auto',
+	core_insecure: '0',
+	core_masque_no_data_check: '0',
+	core_wg_no_data_check: '0',
+	quick_reconnect: '0',
+	tor: 'off',
+	tor_reverse: '0',
+	tor_scan_fallback: '0',
+	psiphon: 'off',
+	core_upstream: null,
+	core_handshake_via: null,
+	core_masque_h2_peer: null,
+	peer: null,
+	outer_peer: null,
+	inner_peer: null
+};
+
+var AETHER_PRESETS = {
+	'Aether-2.5-H3': {
+		protocol: 'masque', masque_transport: 'h3', scan: 'ironclad',
+		core_opener: 'stun', core_nat64: null, core_masque_h2_fragment: '0', perf: 'medium'
+	},
+	'Aether-2.5-Gool-NL': {
+		protocol: 'gool_masque', masque_transport: 'h3', scan: 'ironclad',
+		core_opener: 'stun', core_nat64: 'NL', core_masque_h2_fragment: '0'
+	},
+	'Aether-2.5-H2': {
+		protocol: 'masque', masque_transport: 'h2', scan: 'verified',
+		core_opener: null, core_nat64: null, core_masque_h2_fragment: '1'
+	}
+};
+
 /* Written by the init script into /var/run/gozarbin/transparent-off. */
 var REASONS = {
 	passwall2: _('حالت شفاف اجرا نشده چون Passwall2 فعال است'),
@@ -703,6 +738,25 @@ return view.extend({
 		mode.value('tun', _('کارت شبکهٔ مجازی (TUN)'));
 		mode.value('socks', _('فقط پراکسی SOCKS5'));
 		mode.default = 'tproxy';
+
+		var preset = self.option(section, 'general', form.ListValue, '_aether_preset', _('پروفایل آمادهٔ اتر'),
+			_('پروفایل با ذخیره اعمال می‌شود و تنظیمات اتصال اتر، از جمله مسیرهای تور و سایفون و آدرس‌های دستی را جایگزین می‌کند.'));
+		preset.value('', _('حفظ تنظیمات فعلی'));
+		Object.keys(AETHER_PRESETS).forEach(function(name) { preset.value(name, name); });
+		preset.cfgvalue = function() { return ''; };
+		preset.write = preset.remove = function() {};
+		var parseMap = map.parse.bind(map);
+		map.parse = function() {
+			var name = preset.formvalue('main');
+			return parseMap().then(function() {
+				if (!Object.prototype.hasOwnProperty.call(AETHER_PRESETS, name)) return;
+				var values = Object.assign({}, AETHER_PRESET_DEFAULTS, AETHER_PRESETS[name]);
+				Object.keys(values).forEach(function(key) {
+					if (values[key] === null) uci.unset('gozarbin', 'main', key);
+					else uci.set('gozarbin', 'main', key, values[key]);
+				});
+			});
+		};
 
 		protocol = self.option(section, 'general', form.ListValue, 'protocol', _('پروتکل اتر'));
 		protocol.value('wg', 'WireGuard');

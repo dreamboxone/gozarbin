@@ -300,10 +300,15 @@ start_service() {
 	[ "$quick" = 1 ] && procd_append_param command --quick-reconnect
 	[ "$http_port" -gt 0 ] 2>/dev/null && procd_append_param command "$http_flag" "${socks_address}:${http_port}"
 	procd_set_param env HOME=/etc/gozarbin AETHER_TOR_PT_DIR="$core_pt" $tor_scan_env
+	[ "$quick" = 1 ] || procd_append_param env AETHER_QUICK_RECONNECT=0
 	for option_env in $(jsonfilter -i /usr/share/gozarbin/core-options.json -e '@.options[*].env' 2>/dev/null); do
 		case "$option_env" in AETHER_[A-Z0-9_]*) ;; *) continue ;; esac
 		option_key=core_$(printf '%s' "${option_env#AETHER_}" | tr A-Z a-z)
 		config_get option_value main "$option_key" ''
+		# Aether 2.5 checks these switches by presence, including a value of 0.
+		case "$option_env:$option_value" in
+			AETHER_MASQUE_NO_DATA_CHECK:0|AETHER_WG_NO_DATA_CHECK:0|AETHER_WG_NO_PROFILE_RETRY:0) continue ;;
+		esac
 		[ -z "$option_value" ] || procd_append_param env "$option_env=$option_value"
 	done
 	procd_set_param respawn 3600 5 5

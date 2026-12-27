@@ -603,7 +603,7 @@ jobs:
       - name: Collect the packages
         id: collect
         run: |
-          out="gozarbin-openwrt-${{ matrix.release }}-${{ matrix.arch }}"
+          out="luci_app_gozarbin_${{ matrix.format }}_${{ matrix.arch }}"
           mkdir -p "$out"
           find /tmp/sdk/bin/packages -type f \
             \( -name 'gozarbin-*.apk' \
@@ -641,7 +641,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: gozarbin-openwrt-${{ matrix.release }}-x86_64.${{ matrix.format }}
+          name: luci_app_gozarbin_${{ matrix.format }}_x86_64.${{ matrix.format }}
           path: smoke
       - name: Verify installation, upgrade and rollback on OpenWrt
         env:
@@ -653,11 +653,11 @@ jobs:
           fi
           version=$(sed -n 's/^PKG_VERSION:=//p' openwrt/Makefile)
           revision=$(sed -n 's/^PKG_RELEASE:=//p' openwrt/Makefile)
-          candidate="smoke/gozarbin-openwrt-$OPENWRT_RELEASE-x86_64.$PACKAGE_FORMAT"
+          candidate="smoke/luci_app_gozarbin_${PACKAGE_FORMAT}_x86_64.$PACKAGE_FORMAT"
           bash scripts/smoke-openwrt-package.sh "$OPENWRT_RELEASE" "$PACKAGE_FORMAT" "$candidate" "$version-r$revision"
 
   # ------------------------------------------------------------------
-  # Collect every artifact, generate SHA-256 checksums and publish.
+  # Collect the build artifacts and publish the release.
   # Runs even if some build legs failed, so one broken target never
   # blocks shipping the ones that succeeded.
   #
@@ -697,33 +697,26 @@ jobs:
           git diff --exit-code "$RELEASE_TAG" HEAD -- . \
             ':(exclude).github/workflows/release.yml' ':(exclude)scripts/smoke-openwrt-package.sh'
 
-      - name: Prepare packages for in-app differential updates
-        run: python3 scripts/update-assets.py dist
-
-      - name: Generate checksums
-        run: |
-          cd dist
-          shopt -s nullglob
-          files=(*.tar.gz *.zip *.apk *.ipk *.chunks.json)
-          for f in "${files[@]}"; do
-            sha256sum "$f" > "$f.sha256"
-          done
-          sha256sum "${files[@]}" > SHA256SUMS.txt
-          echo "----- SHA256SUMS.txt -----"
-          cat SHA256SUMS.txt
-
-      - name: Sign the release checksums
+      - name: Create signed update metadata
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.GOZARBIN_RELEASE_SIGNING_KEY }}
         run: |
           umask 077
-          key=$(mktemp)
-          trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          metadata=$(mktemp -d)
+          trap 'rm -rf "$metadata"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$metadata/key"
           public_key=openwrt/files/usr/share/gozarbin/release-public.pem
-          openssl pkey -in "$key" -pubout | cmp - "$public_key"
-          { printf '%s\n' "$RELEASE_TAG"; cat dist/SHA256SUMS.txt; } |
-            openssl dgst -sha256 -sign "$key" -out dist/SHA256SUMS.txt.sig
+          openssl pkey -in "$metadata/key" -pubout | cmp - "$public_key"
+          (
+            cd dist
+            shopt -s nullglob
+            packages=(luci_app_gozarbin_apk_*.apk luci_app_gozarbin_ipk_*.ipk)
+            test "${#packages[@]}" -gt 0
+            sha256sum "${packages[@]}"
+          ) > "$metadata/packages"
+          { printf '%s\n' "$RELEASE_TAG"; cat "$metadata/packages"; } |
+            openssl dgst -sha256 -sign "$metadata/key" -out "$metadata/signature"
+          tar -czf dist/gozarbin-update.tar.gz -C "$metadata" packages signature
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
@@ -734,7 +727,12 @@ jobs:
           make_latest: true
           generate_release_notes: true
           fail_on_unmatched_files: false
-          files: dist/**/*
+          files: |
+            dist/aether-*.tar.gz
+            dist/aether-*.zip
+            dist/luci_app_gozarbin_apk_*.apk
+            dist/luci_app_gozarbin_ipk_*.ipk
+            dist/gozarbin-update.tar.gz
           body: |
             ## Gozarbin for OpenWrt
 
@@ -742,6 +740,14 @@ jobs:
 
             - Fix sing-box installation on OpenWrt by preferring the published musl archive for the router's architecture, including OpenWrt One.
             - Retain SHA-256 and archive validation, compatibility with older releases, and rollback. Log execution failures and distinguish version mismatches.
+
+            ### 5.10.6r1
+
+            - Add three Aether connection presets to LuCI for HTTP/3, WireGuard over MASQUE with Netherlands NAT64, and HTTP/2.
+            - Honor disabled scan-validation bypass and quick reconnect settings in the OpenWrt service.
+            - Refresh rule caches after migrating to the default Iran-v2ray-rules sources by FDeghy.
+            - Name OpenWrt packages by format and architecture. Use a single signed update archive for package verification.
+            - Install this release manually once when upgrading from a version that expects separate checksum files.
 
             ### 5.9.23r1
 
@@ -764,7 +770,7 @@ jobs:
             - Use the native TUN stack with sing-box 1.15 and newer, retaining compatibility with older cores.
             - Correct the LuCI Services menu name to Gozarbin.
 
-            - One architecture package containing Gozarbin and LuCI, with differential updates.
+            - One architecture package containing Gozarbin and LuCI, with signed in-app updates.
             - Separate verified updates for private Aether and sing-box cores.
             - Basic settings, rule management, network, other settings and live logs with icons.
             - Responsive dashboard, traffic totals in GB, accessible main switch and inline help.
@@ -780,13 +786,12 @@ jobs:
 
             Download the single package matching the router and OpenWrt series.
             LuCI is included. OpenWrt 25.12 uses APK; 24.10 uses IPK.
-            Each package has a checksum and a differential-download manifest.
 
             ```sh
             # OpenWrt 25.12.x
-            apk add --allow-untrusted ./gozarbin-openwrt-25.12.*.apk
+            apk add --allow-untrusted ./luci_app_gozarbin_apk_arm_cortex-a7_neon-vfpv4.apk
             # OpenWrt 24.10.x
-            opkg install ./gozarbin-openwrt-24.10.*.ipk
+            opkg install ./luci_app_gozarbin_ipk_arm_cortex-a7_neon-vfpv4.ipk
             ```
 
             Psiphon is part of the `gozarbin` package: run it on its own,
@@ -819,8 +824,8 @@ jobs:
             client for Linux and Windows. Run one and point a browser,
             terminal or system proxy at `127.0.0.1:1819`.
 
-            Every archive ships with a matching `.sha256`, and `SHA256SUMS.txt`
-            lists them all. See README.md for the full Persian guide.
+            See README.md for the full Persian guide and the one-time
+            manual upgrade from versions that expect the old release layout.
 
   # ------------------------------------------------------------------
   # Build and push the Docker image to GitHub Container Registry (GHCR)

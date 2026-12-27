@@ -9,6 +9,29 @@ CACHE="${GOZARBIN_DELTA_CACHE:-/etc/gozarbin/update-cache}"
 PLAN="$LIB/delta-plan.uc"
 mode="${1:-}"; url="${2:-}"; dest="${3:-}"; expected="${4:-}"; sums="${5:-}"; key="${6:-}"
 case "$key" in main|luci|psiphon) ;; *) exit 2 ;; esac
+cache_package() {
+	local size=$1 manifest=${2:-} free
+	# Optional single-generation cache. Never consume a small router's last
+	# space or persist an unlimited history of packages.
+	[ "$size" -le 67108864 ] || exit 2
+	if [ ! -d "$CACHE" ]; then mkdir -p "$CACHE" 2>/dev/null || exit 2; fi
+	rm -f "$CACHE/$key.package.new" "$CACHE/$key.json.new"
+	free="$(df -Pk "$CACHE" | awk 'END { printf "%.0f", $4 * 1024 }')"
+	[ "${free:-0}" -gt "$((size + 8388608))" ] || exit 2
+	chmod 700 "$CACHE"
+	cp "$dest" "$CACHE/$key.package.new" || { rm -f "$CACHE/$key.package.new"; exit 2; }
+	if [ -n "$manifest" ]; then
+		cp "$manifest" "$CACHE/$key.json.new" || { rm -f "$CACHE/$key.package.new" "$CACHE/$key.json.new"; exit 2; }
+	fi
+	rm -f "$CACHE/$key.json"
+	mv -f "$CACHE/$key.package.new" "$CACHE/$key.package"
+	if [ -n "$manifest" ]; then mv -f "$CACHE/$key.json.new" "$CACHE/$key.json"; fi
+}
+if [ "$mode" = seed-package ]; then
+	[ -f "$dest" ] && [ "$(sha256sum "$dest" | awk '{ print $1 }')" = "$expected" ] || exit 2
+	cache_package "$(wc -c < "$dest")"
+	exit 0
+fi
 case "$url" in https://github.com/dreamboxone/gozarbin/releases/download/v*/*.apk|https://github.com/dreamboxone/gozarbin/releases/download/v*/*.ipk|https://github.com/dreamboxone/gozarbin/releases/download/v*/*.tar.gz) ;; *) exit 2 ;; esac
 name="${url##*/}"
 work="${dest}.delta"
@@ -31,18 +54,7 @@ report() {
 
 if [ "$mode" = seed ]; then
 	[ -f "$dest" ] && [ "$(hash "$dest")" = "$expected" ] || exit 2
-	# Optional single-generation cache. Never consume a small router's last
-	# space or persist an unlimited history of packages.
-	[ "$size" -le 67108864 ] || exit 2
-	if [ ! -d "$CACHE" ]; then mkdir -p "$CACHE" 2>/dev/null || exit 2; fi
-	rm -f "$CACHE/$key.package.new" "$CACHE/$key.json.new"
-	free="$(df -Pk "$CACHE" | awk 'END { printf "%.0f", $4 * 1024 }')"
-	[ "${free:-0}" -gt "$((size + 8388608))" ] || exit 2
-	chmod 700 "$CACHE"
-	cp "$dest" "$CACHE/$key.package.new" || { rm -f "$CACHE/$key.package.new"; exit 2; }
-	cp "$manifest" "$CACHE/$key.json.new" || { rm -f "$CACHE/$key.package.new" "$CACHE/$key.json.new"; exit 2; }
-	mv -f "$CACHE/$key.package.new" "$CACHE/$key.package"
-	mv -f "$CACHE/$key.json.new" "$CACHE/$key.json"
+	cache_package "$size" "$manifest"
 	exit 0
 fi
 [ "$mode" = fetch ] && [ -s "$CACHE/$key.package" ] && [ -s "$CACHE/$key.json" ] || exit 2
